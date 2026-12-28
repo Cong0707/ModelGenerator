@@ -1,0 +1,8 @@
+# Offline interpreter: Python 3.12 or newer (3.14 stdlib for compressed event archives)
+numpy
+scipy
+Pillow
+opencv-python-headless
+scikit-image
+skia-python
+# Optional acceleration: numba

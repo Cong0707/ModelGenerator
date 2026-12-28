@@ -1,0 +1,8 @@
+# Windows amd64 / Python 3.13 ABI. The authoring host supplies its own NumPy.
+# Install with --only-binary=:all: --no-deps in the role-local modules folder.
+scipy==1.18.1
+Pillow==13.0.0
+skia-python==144.1
+pybind11==3.1.0
+opencv-python-headless==5.1.0.95
+manifold3d==4.0.0

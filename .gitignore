@@ -1,0 +1,18 @@
+.build/
+__pycache__/
+*.py[co]
+.ruff_cache/
+.venv/
+*.blend[0-9]*
+
+# Local environment and private work files
+.env
+.env.*
+!.env.example
+*.log
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+.DS_Store
+Thumbs.db
