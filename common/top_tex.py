@@ -224,10 +224,6 @@ class Gleams:
                 * (0.72 + 0.28 * wave(v[:, 0], 0.055, b.u * 31)[:, None]),
             )
 
-def _off(q: Floats) -> Floats:
-    """distance to the nearest whole number"""
-    return np.abs(q - np.round(q))
-
 @dataclass(slots=True, frozen=True)
 class Diaper:
     """woven figure: lozenges with a small sun of 24 rays; it lies in the light only"""
@@ -236,22 +232,9 @@ class Diaper:
     cell: float
 
     def work(self, _p: Paint, s: stitch.Sheet) -> None:
-        x = _across(s) / self.cell
-        ys = _down(s) / (self.cell * 1.18)
-        c1, c2 = x + ys, x - ys
-        net = np.maximum(np.exp(-((_off(c1) / 0.032) ** 2)), np.exp(-((_off(c2) / 0.032) ** 2)))
-        i, j = np.round(c1 - 0.5), np.round(c2 - 0.5)
-        dx, dy = x - (i + j + 1) / 2, (ys - (i - j) / 2) * 1.18
-        d = np.hypot(dx, dy)
-        an = np.arctan2(dy, dx)
-        g = np.clip(
-            net * 0.75
-            + np.exp(-(((d - 0.205) / 0.075) ** 2)) * (0.35 + 0.65 * (np.cos(an * 24) > 0))
-            + np.exp(-((d / 0.055) ** 2))
-            + 0.8 * np.exp(-(((d - 0.10) / 0.020) ** 2)),
-            0,
-            1,
-        )
+        from common.fabric_paint import figured_grid
+        g = figured_grid(_across(s), _down(s), self.cell, 0.032, aspect=1.18, rays=24,
+                         halo=(0.205, 0.075), dot=0.055, ring=(0.10, 0.020))
         s.light[:] = np.clip(s.light + self.strength * g * (1 - 0.6 * np.clip(s.tone, 0, 1)), 0, 1)
         s.hc += (0.00010 * g).astype(stitch.F)
 
@@ -292,7 +275,9 @@ class Twill:
     pitch: float
 
     def work(self, _p: Paint, s: stitch.Sheet) -> None:
-        s.light[:] = np.clip(s.light + self.strength * np.sin((_across(s) + _down(s)) * TAU / self.pitch), 0, 1)
+        from common.fabric_paint import metric_twill
+        rib = metric_twill(_across(s), _down(s), self.pitch, self.strength)
+        s.light[:] = np.clip(s.light + rib, 0, 1)
 
 @dataclass(slots=True, frozen=True)
 class Flower:
@@ -608,9 +593,7 @@ class Paint:
         """-> (lit picture, shaded picture, relief)"""
         os.makedirs(TEX, exist_ok=True)
         key = repr((self.w, self.h, self.ux, self.uy, self.wrap, self.base, self.mx, self.my, self.seed, self.ops))
-        for f in (__file__, stitch.__file__):
-            with open(f, encoding="utf8") as g:
-                key += g.read()
+        key += stitch.sources(__file__, stitch.__file__)
         h = hashlib.md5(key.encode()).hexdigest()[:10]
         lit, shaded, relief = (f"{TEX}/{self.name}_{h}_{n}.png" for n in "lsh")
         if not all(os.path.exists(p) for p in (lit, shaded, relief)):

@@ -24,7 +24,7 @@ def describe(name, changes=None, matrix=False):
 
 
 def _flags(changes, matrix):
-    flags = ["--matrix", "styles" if matrix == "styles" else "all"] if matrix else []
+    flags = ["--matrix", matrix if isinstance(matrix, str) else "all"] if matrix else []
     for k, v in changes.items():
         if k == "hair":
             flags.append("--hair" if v else "--no-hair")
@@ -85,7 +85,8 @@ def compile_profile(name,pose=None,dry_run=False,*,reference=None,expressions=Fa
     cmd,env = _interpreter(name)
     env["MODELGEN_TAKE"] = "" if out == workspace(name) else out.name
     _run([*cmd,"--python-exit-code","17","-P",str(PROJECT/"common"/"native_entry.py"),
-          "--",name,pose,*_flags(changes,matrix),*(["--bald-head"] if bald_head else [])],dict(env,MODELGEN_NATIVE="1"))
+          "--",name,pose,*_flags(changes,matrix),*(["--bald-head"] if bald_head else []),
+          *(["--inside"] if inside else [])],dict(env,MODELGEN_NATIVE="1"))
     if not target.is_file() or not target.stat().st_size:
         raise RuntimeError("未生成目标工程")
     camera = json.loads((out / "assembly.json").read_text(encoding="utf8"))["camera"]
@@ -109,7 +110,16 @@ def compile_profile(name,pose=None,dry_run=False,*,reference=None,expressions=Fa
             raise ValueError("衣内摄影目录不可重定向")
         direct.mkdir(parents=True, exist_ok=True)
         boards.append(inside_page(name, out, direct / f"{name}_inside.png"))
-    if matrix == "styles":
+        from .fit_sheet import garment_page
+        _shoot(cmd, env, target, "garment_views", camera, False)
+        close = BUILD / "_selftest" / "m8"
+        if close.resolve() != close:
+            raise ValueError("服装审阅目录不可重定向")
+        boards.append(garment_page(name, out / "garment_views", close))
+    if matrix in ("seams", "fit"):
+        from .fit_sheet import assemble
+        boards += assemble(out / "fit_frames", workspace(name) / "debug_matrix")
+    elif matrix == "styles":
         boards.extend((workspace(name) / "debug_matrix" / f).as_posix()
                       for f in ("archetype_6_matrix.png", "archetype_faces.png"))
     elif matrix:

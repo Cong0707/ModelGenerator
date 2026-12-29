@@ -43,7 +43,7 @@ def make(name,folder,compare=False,expressions=False):
     own=folder/"renders"
     rows=[("统一生产内核 · 独立装配",own)]
     if compare:
-        rows.insert(0,("正式参照 · 只读",folder/"reference"))
+        rows.insert(0,("指定参照 · 只读",folder/"reference"))
     img,pen=page(name+"    /    全身", "正交相机     /     EEVEE",2320,80+832*len(rows))
     for j,(label,root) in enumerate(rows):
         top=80+j*832
@@ -52,11 +52,11 @@ def make(name,folder,compare=False,expressions=False):
             pen.text((x+5,top+8),label+"   ·   "+view,font=text(20,True),fill=(41,69,75))
             img.paste(proof(root/(key+".png"),(566,772)),(x,top+49))
     img.save(folder/"turnaround.png")
-    img,pen=page(name+"    /    眼口与侧颜", "原生镜头",1740,82+916*len(rows))
+    img,pen=page(name+"    /    眼口与侧颜", "正面  /  前斜 34°  /  侧颜 66°", 2610,82+916*len(rows))
     for j,(label,root) in enumerate(rows):
         y=82+916*j
         pen.text((16,y+5),label,font=text(22,True),fill=(34,74,78))
-        for i,key in enumerate(("portrait","portrait_side")):
+        for i,key in enumerate(("portrait", "portrait_quarter", "portrait_side")):
             img.paste(proof(root/(key+".png"),(854,854)),(10+i*866,y+48))
     img.save(folder/"portrait.png")
     result=["turnaround.png","portrait.png"]

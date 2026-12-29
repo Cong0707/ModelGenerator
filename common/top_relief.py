@@ -4,12 +4,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 import math
-from typing import Final, NamedTuple, final
+from typing import TYPE_CHECKING, Final, NamedTuple, final
 
 from common import raise_psd, stitch
 from common.top_geo import TAU, gnorm, lengths, sheet_faces, ss, unit
-from common.top_tex import Flower, Fold, Paint
+
 from common.kinds import F64, Ints
+
+if TYPE_CHECKING:
+    from common.top_tex import Flower, Fold, Paint
 
 import numpy as np
 from scipy.interpolate import RectBivariateSpline
@@ -79,6 +82,7 @@ def relief(
     p: Paint, x: F64, y: F64, depth: Callable[[int, Fold], float], per: float | None = None, wmin: float = 0.0
 ) -> F64:
     """relief in metres of all folds drawn on p. depth(n, fold) -> metres for the n-th fold (0 leaves it out)"""
+    from common.top_tex import Fold
     xs, ys = np.ravel(x), np.ravel(y)
     hs = np.zeros(len(xs))
     for n, fold in enumerate(o for o in p.ops if isinstance(o, Fold)):

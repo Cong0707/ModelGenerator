@@ -27,6 +27,10 @@ def ss(a: float, b: float, x: float | F64) -> F64:
     x = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
     return x * x * (3 - 2 * x)
 
+def lip(d: F64, w: float, h: float, soft: float = 0.0008) -> F64:
+    """cloth turned over at an edge: height h up to the distance w, then a soft step down"""
+    return h * (1 - ss(w - soft, w + soft, d))
+
 def unit(v: F64) -> F64:
     return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
 

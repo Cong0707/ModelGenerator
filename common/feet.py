@@ -107,7 +107,14 @@ def _hindfoot(origin, axes, sign, join):
     rails = (shin_section(high[:6, 0], len(u), sign) - origin * 1000.) @ axes.T
     ease = _ease(91., 114., high[:6])[:, :, None]
     rows[:6] += ease * (rails - rows[:6])
-    return np.concatenate((cross, rows))
+    # Ease the inner arch and dorsal turn without moving the planted border,
+    # tip of the heel or either end of the shared ankle/forefoot seam.
+    ankle = np.concatenate((cross, rows))
+    gate = _ease(5., 32., ankle[1:-1, :, 2]) * _ease(147., 92., ankle[1:-1, :, 2])
+    for _ in range(3):
+        curve = .5 * (ankle[:-2] + ankle[2:])
+        ankle[1:-1] += .45 * gate[..., None] * (curve - ankle[1:-1])
+    return ankle
 
 
 def _last(points):
@@ -154,6 +161,7 @@ def _forefoot(net, last, section):
     rows = section + t * (rim - section)
     rows[:, base, 2] = section[base, 2] + _ease(.41, 1, t[..., 0]) * (low - section[base, 2])
     rows[:, top, 2] += np.sin(t[..., 0] * math.pi) * (1.1 + .7 * scallop)
+    rows[1:-1, top, 2] = .26*rows[:-2, top, 2] + .48*rows[1:-1, top, 2] + .26*rows[2:, top, 2]
     ids = net.add(rows)
     net.sheet(np.vstack((last, ids)), closed=True)
     perimeter = ids[-1]

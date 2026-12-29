@@ -32,7 +32,8 @@ SIGNED = {
     "skull_width": "颅宽", "skull_depth": "枕部纵深", "skull_roundness": "颅顶圆度",
     "ear_size": "耳廓尺寸", "ear_flare": "耳轮外展角",
 }
-LIMITS = {"height": (1.48, 1.82), "head_ratio": (.85, 1.18), "eye_size": (.78, 1.22),
+LIMITS = {"height": (1.48, 1.82), "head_ratio": (.85, 1.18), "head_units": (5.5, 9.2),
+          "head_pivot": (0., 1.5), "eye_size": (.78, 1.22),
           "eye_aspect": (.75, 1.25), "eye_spacing": (.82, 1.18),
           **{key: (-1., 1.) for key in SIGNED}}
 
@@ -42,6 +43,8 @@ class Params:
     """站高按米，倍率以 1 为基准，其他解剖量按 -1..1 连续变化。"""
     # 1 · 骨架。头部倍率越大，头占站高的比例越高。
     height: float = 1.70
+    head_units: float = 7.08  # 画稿中性头身数，不计鞋和附加物；每套设计只定一次。
+    head_pivot: float = .44  # 沿头骨的缩放锚点：0 为颈端、1 为颅顶，可锁在发冠附近。
     head_ratio: float = 1.
     neck_length: float = 0.
     neck_slim: float = 0.
@@ -135,6 +138,8 @@ def _weight(token):
 def arguments(parser):
     g = parser.add_argument_group("共享公模 · 显式传入项覆盖 Python 配方")
     g.add_argument("--height", type=float, help="站高 1.48–1.82 米，脚底至头顶，不计头发")
+    g.add_argument("--head-units", type=float, help="中性画稿头身数 5.5–9.2；数值越大头越小")
+    g.add_argument("--head-pivot", type=float, help="缩放锚点，沿颅骨根端至颅顶，0–1.5")
     g.add_argument("--head-ratio", type=float, help="头部比例 0.85–1.18，默认 1")
     for key, note in SIGNED.items():
         g.add_argument("--" + key.replace("_", "-"), type=_weight if key == "weight" else float,
@@ -153,8 +158,8 @@ def arguments(parser):
     hair.add_argument("--hair", dest="hair", action="store_true", default=None)
     g.add_argument("--bald-head", action="store_true", help="先单独拍无发头型、耳部与头颈全角度板")
     g.add_argument("--preset", choices=tuple(STYLES), help="选择骨相、站姿、体量和面部的组合；单项覆盖优先")
-    g.add_argument("--matrix", nargs="?", const="all", choices=("styles", "all"),
-                   help="styles 先拍六型三向和脸部；省略档名拍全套参数板")
+    g.add_argument("--matrix", nargs="?", const="all", choices=("styles", "all", "seams", "fit"),
+                   help="styles 六型，seams 运动装接缝与动作，fit 加拍分档和四肢；不指定则拍全套形态板")
     g.add_argument("--inside", action="store_true", help="仅重开成装并隐藏外装集合，追加衣内三视")
 
 

@@ -4,10 +4,10 @@ from common.runtime import NATIVE
 if NATIVE:
     from common import toon
     from common.rig import Ctx
-    from common import top_cloth, top_relief
+    from common import cloth_pattern as pattern, cloth_trim, top_cloth, top_relief
     from .gemini_accessories import star
     from common.body import CLOTH_CLEARANCE, surface, weights
-    from common.top_geo import Folds, Groove, Mesh, gnorm, ngon, ringlet, ss, tube, unit
+    from common.top_geo import Folds, Groove, Mesh, gnorm, ss, unit
     from common.kinds import F64, Bools, Ints
 
     import bpy
@@ -41,52 +41,13 @@ if NATIVE:
                 (.62, "#F9D0AA"), (.82, "#AD7261"), (1., "#FFF4DC")]),
         }
 
-    def _rows(low: F64, high: F64, count: int) -> F64:
-        """Cut in metres, so bindings stay the same width under the arms."""
-        margin = np.array([0, .00065, .0011, .00155, .0022, .00285, .0034, .0040, .00445, .00495])[:, None]
-        mid = np.linspace(low + .006, high - .006, count)
-        return np.concatenate([low + margin, mid, high - margin[::-1]])
-
-    def _open_front(shell: top_relief.Cloth, dye: Ints, seam: Ints) -> tuple[Ints, F64, Ints]:
-        """Unpick one column through both faces of the halter and bind the opening.
-
-        The two sides of the seam already follow the diamond. Keeping one face
-        across each tip, rather than collapsing the corners to poles, leaves a
-        continuous quad rim with no unused vertices. Requires c=1 and closed U.
-        """
-        count = int(np.count_nonzero(shell.m == 0))
-        # Exterior and lining have identical row-major indexing, opposite winding.
-        outer = np.asarray(shell.f[:count])
-        left, right = outer[seam, 0], outer[seam, 1]
-        rim = np.r_[left[0], right, outer[seam[-1], 2:4], left[:0:-1]]
-        following = np.roll(rim, -1)
-        n = int(outer.max()) + 1
-        wall = np.stack((rim, following, following + n, rim + n), axis=-1)
-        keep = np.ones(len(shell.f), bool)
-        keep[np.r_[seam, count + seam]] = False
-        faces = np.vstack((np.asarray(shell.f)[keep], wall))
-        s = np.linspace(0., 1., len(rim) + 1)
-        u = np.stack((s[:-1], s[1:], s[1:], s[:-1]), axis=-1)
-        welt = np.stack((u, np.broadcast_to([0., 0., 1., 1.], u.shape)), axis=-1)
-        uv = np.concatenate((shell.u.reshape(-1, 4, 2)[keep], welt)).reshape(-1, 2)
-        return faces, uv, np.concatenate((dye[keep], np.ones(len(wall), int)))
-
-    def _grain(p: F64, closed: bool) -> F64:
-        """Follow distances on the cut pattern, not the number of edge support rows."""
-        grid = np.concatenate([p, p[:, :1]], axis=1) if closed else p
-        def distance(axis: int) -> F64:
-            d = np.linalg.norm(np.diff(grid, axis=axis), axis=2)
-            arc = np.cumsum(d, axis=axis)
-            s = np.take(arc, [-1], axis=axis)
-            return np.concatenate([np.zeros_like(s), arc / np.maximum(s, 1e-9)], axis=axis)
-
-        return np.stack((distance(1), distance(0)), axis=-1)
-
+    # Distances in metres stay constant across the shallow underarm and the high collar.
+    WELT = (0., .00065, .0011, .00155, .0022, .00285, .0034, .0040, .00445, .00495)
 
     def _sew(ctx: Ctx, name: str, mats: Palette, main: str, p: F64, d: F64, *, closed: bool = True,
              thick: float = .00145, line: float = .0013, piping: F64 | None = None,
              facing: tuple[str, Bools] | None = None, normals: F64 | None = None,
-             seam: Ints | None = None) -> None:
+             seam: Ints | None = None, seat: tuple[float, float, float, float] | None = None) -> None:
         """One rounded, lined shell. Both gilt thread and turn-back belong to its net.
 
         ``d`` measures inwards from the bound edges. ``piping`` is distance from
@@ -98,36 +59,36 @@ if NATIVE:
             q = np.minimum(q, piping)
         # Two couched yarns, a rolled foot and running pick stitches. The relief
         # belongs to the cut piece itself, so it shares all the fabric weights.
-        grain = _grain(p, closed)
+        cut = pattern.Panel(p, closed, equal_turn=False, epsilon=1e-9)
         threads = (top_cloth.Couched(.0022, .00245, .00058),
                    top_cloth.Couched(.00445, .00106, .00028))
-        edge = top_cloth.bands(d, threads)
-        along = grain[:, :p.shape[1], 0]
-        stitches = (.5 + .5 * np.cos(2 * np.pi * (48 if closed else 12) * along))**2
-        rise = top_cloth.lip(d, .0048, .00032) + np.maximum(edge, top_cloth.cord(q, 2., .00056))
-        rise += .00025 * stitches * top_relief.ridge(d, .00445, .00155)
-        n = gnorm(p, closed) if normals is None else normals
-        shell = top_relief.cloth(p, thick, cu=closed, uv=grain, ns=n, up=rise, c=1)
-        # cloth orders the outside first, then lining, then the turn around the edge.
-        def cells(a: F64) -> F64:
-            if closed:
-                a = np.concatenate([a, a[:, :1]], axis=1)
-            return .25 * (a[1:, 1:] + a[:-1, 1:] + a[1:, :-1] + a[:-1, :-1])
-
-        dye = np.where(shell.m == 0, 0, 1)
+        rise = cut.hem((.0048, .00032), threads, distance=d, piping=(q, 2., .00056),
+                       stitches=(48 if closed else 12, .00025, .00445, .00155))
         palette = [mats[main], mats["lining"], mats["gold"]]
         field = 0
         if facing is not None:
             colour, mask = facing
             palette.append(mats[colour])
-            field = np.where(cells(mask.astype(float)) > .49, 3, 0)
-        dye[shell.m == 0] = np.where(cells(q) <= 1., 2, field).ravel()
+            field = np.where(cut.cells(mask.astype(float)) > .49, 3, 0)
+        outer = np.where(cut.cells(q) <= 1., 2, field)
+        shell, dye = cut.sew(thick, rise, outer, 1, 1, normals=normals)
         roll = shell.rep(.32 + .68 * ss(.9, 1.9, q))
         shares = {name: np.where(w > .002, w, 0.) for name, w in weights(shell.v).items()}
         faces, uv = shell.f, shell.u
         if seam is not None:
-            faces, uv, dye = _open_front(shell, dye, seam)
-        garment = Mesh().add(shell.v, faces, shares, uv, dye, ts=roll)
+            faces, uv, dye = cut.open_seam(shell, dye, seam, welt=1)
+        vertices = shell.v
+        if seat is not None:
+            # Pull both plies of the centre tip into the clasp after measuring UV and weights.
+            # This narrow region is inside the fixed part of the shoulder yoke. Use the
+            # same rounded rest coordinates as the fitted garment, in millimetres.
+            low, high, depth, drop = seat
+            mm = vertices.astype(np.float32).astype(float) * 1000.
+            amount = ss(low, high, mm[:, 2])
+            mm[:, 1] += depth * amount
+            mm[:, 2] -= drop * amount
+            vertices = mm * .001
+        garment = Mesh().add(vertices, faces, shares, uv, dye, ts=roll)
         _ = garment.out(ctx, "gm_top_" + name, palette, outline=line, taper=True, line="#291F45", fine=1)
 
     def _sash_edges(a: F64) -> tuple[F64, F64]:
@@ -143,9 +104,7 @@ if NATIVE:
         dart = .817
         half = np.r_[.007, .020, .034, .048, .065, np.linspace(.091, dart - .05, 17),
                      dart + np.array([-.027, -.014, 0, .014, .027]),
-                     np.linspace(dart + .05, 2.12, 25, endpoint=False),
-                     np.linspace(2.12, 2.62, 22, endpoint=False),
-                     np.linspace(2.62, np.pi, 11)]
+                     pattern.stations((dart + .05, 2.12, 2.62, np.pi), (25, 22, 10))]
         a = np.r_[-half[::-1], half[:-1]]
         angle = abs(a)
         # Leave the same side windows above the sash and the same back panel.
@@ -153,7 +112,7 @@ if NATIVE:
         front = 1.425 - .151 * ss(.51, 1.28, angle)
         back = 1.427 - .153 * ss(.46, 1.25, np.pi - angle)
         hi = np.maximum(front, back)
-        z = _rows(lo, hi, 58)
+        z = pattern.matched_edges(lo, hi, WELT, .006, 58)
         # Extra rows either side of the tightest turn keep the rolled rim from
         # folding over the adjacent binding when subdivided.
         j = int(np.argmin(abs(z[:, len(half)] - 1.329)))
@@ -196,8 +155,7 @@ if NATIVE:
     def _lozenge(ctx: Ctx, mats: Palette) -> None:
         # A separate bias-cut lining, caught beneath the rim on all four sides.
         # Its four corners stay sharp without poles or collapsed terminal rows.
-        edge = np.array([0., .012, .025, .038, .055, .074])
-        stations = np.r_[edge, np.linspace(.10, .90, 17), 1 - edge[::-1]]
+        stations = pattern.matched_edges(0., 1., (0., .012, .025, .038, .055, .074), .10, 17)
         u, v = np.meshgrid(stations, stations)
         a = .616 * (u - v)
         z = 1.248 + .081 * (u + v) - .003 * u * v
@@ -208,7 +166,7 @@ if NATIVE:
         tucks = bias.disp(z, np.abs(a) * .10) * ss(.002, .014, d)
         p = surface(a, z, CLOTH_CLEARANCE + tucks)
         _sew(ctx=ctx, name="lozenge", mats=mats, main="white", p=p, d=d, closed=False, thick=.0010,
-             line=.00020, facing=("indigo", d < .001))
+             line=.00020, facing=("indigo", d < .001), seat=(1393., 1407., .58, 1.64))
 
     def _collar(ctx: Ctx, mats: Palette) -> None:
         # Two little turned corners open into a V at the chin. The lower edge dips
@@ -218,7 +176,7 @@ if NATIVE:
         angle = np.minimum(a, 2 * np.pi - a)
         lo = 1.416 + .018 * np.sin(a)**2 + .006 * np.maximum(0, -np.cos(a))**2
         hi = 1.462 - .026 * np.exp(-(angle / .57)**1.16)
-        z = _rows(lo, hi, 9)
+        z = pattern.matched_edges(lo, hi, WELT, .006, 9)
         t = (z - lo) / (hi - lo)
         # Loft a free-standing neckband between the foot of the collar and the neck.
         # Using a clamped body normal above the last neck ring folds the lining back
@@ -245,7 +203,7 @@ if NATIVE:
     def _sash(ctx: Ctx, mats: Palette) -> None:
         a = np.linspace(-np.pi, np.pi, 192, endpoint=False)
         lo, hi = _sash_edges(a)
-        z = _rows(lo, hi, 18)
+        z = pattern.matched_edges(lo, hi, WELT, .006, 18)
         t = (z - lo) / (hi - lo)
         # Only the upper binding wraps over the bodice. Ease the lower binding back
         # towards the torso, drawing a shallow pair of diagonal folds into the pin.
@@ -266,8 +224,7 @@ if NATIVE:
         The navel remains visible. The widening central opening is cut on the
         bias, rather than simulated by narrowing the underlying torso.
         """
-        selvedge = np.array([0., .007, .015, .025, .037, .048, .063])
-        u = np.r_[selvedge, np.linspace(.08, .92, 48), 1. - selvedge[::-1]]
+        u = pattern.matched_edges(0., 1., (0., .007, .015, .025, .037, .048, .063), .08, 48)
         v = np.linspace(0., 1., 39)[:, None]
         for sign, label in ((1, "L"), (-1, "R")):
             q = u if sign > 0 else u[::-1]
@@ -293,12 +250,6 @@ if NATIVE:
         """Upper and lower eyelet centres for the separate bow, in rest space."""
         return surface(np.pi, 1.227, .0090), surface(np.pi, 1.175, .0105)
 
-    def _normal(a: float, z: float) -> F64:
-        side = surface(a + .005, z) - surface(a - .005, z)
-        rise = surface(a, z + .002) - surface(a, z - .002)
-        return unit(np.cross(side, rise))
-
-
     def _bail(eyes: Mesh, upper: F64, lower: F64) -> None:
         # Lay a rounded oval bail on the chord between the two actual star tips.
         # On the inclined chest, a fixed offset leaves it floating in profile.
@@ -306,12 +257,10 @@ if NATIVE:
         y = unit(upper - lower)
         depth = unit(np.cross(x, y))
         h = .5 * np.linalg.norm(upper - lower) - .0013
-        t = np.asarray(ngon(36))
-        u, v = t.T
         width = min(.00415, .94 * float(h))
-        path = .5 * (upper + lower) + width * u[:, None] * x + h * v[:, None] * y
         gauge = min(.0010, .34 * width**2 / h)
-        verts, faces, uv = top_relief.outward(*tube(path, ngon(12), gauge, up=depth, closed=True))
+        loop = cloth_trim.Oval(width, h, 36)
+        verts, faces, uv = loop.wire(.5 * (upper + lower), x, y, depth, gauge, 12)
         _ = eyes.add(verts, faces, weights(verts), uv)
 
     def _hardware(ctx: Ctx, mats: Palette) -> None:
@@ -323,7 +272,7 @@ if NATIVE:
             ("clasp", 1.244, .0175, .0131, "chest"),
             ("drop", 1.194, .0235, .0099, "spine"),
         ):
-            p, n = surface(0., z, lift), _normal(0., z)
+            p, n = surface(0., z, lift), pattern.normal_at(surface, 0., z, .005, .002)
             _ = star(ctx=ctx, name="gm_top_" + name, center=p, radius=r, bone=bone,
                      normal=n, gold_only=name == "clasp")
             up = unit(np.cross(n, [1., 0., 0.]))
@@ -332,12 +281,12 @@ if NATIVE:
         for side, a in (("L", .817), ("R", -.817)):
             z = float(_sash_edges(np.asarray(a))[1]) + .011
             _ = star(ctx=ctx, name="gm_top_dart." + side, center=surface(a, z, .0100), radius=.0062, bone="chest",
-                 normal=_normal(a, z), gold_only=True)
+                     normal=pattern.normal_at(surface, a, z, .005, .002), gold_only=True)
 
         eyes = Mesh()
         for p in back_anchors():
-            v, f, uv = top_relief.outward(*ringlet(p, _normal(np.pi, p[2]), .0049, .00110, seg=32, sec=12))
-            _ = eyes.add(v, f, weights(v), uv)
+            n = pattern.normal_at(surface, np.pi, p[2], .005, .002)
+            cloth_trim.eyelet(eyes, p, n, .0049, .00110, 32, 12, weights, rigid=False)
         _bail(eyes, tips[0], tips[1])
         _bail(eyes, tips[2], tips[3])
         _ = eyes.out(ctx, "gm_top_eyelets", mats["gold"], outline=.0006, fine=1)

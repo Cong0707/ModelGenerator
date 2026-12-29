@@ -11,12 +11,10 @@ import time
 from typing import TYPE_CHECKING, Final, final
 
 from common import bl, facedraw
-from common.design import current, value as setting, volumetric
+from common.design import current, value as setting
 from common.facedraw import (
     EYE_Z,
     FULL,
-    KEEP,
-    KEEP_BROW,
     SIDE,
     Box,
     Place,
@@ -52,7 +50,7 @@ def _default_state() -> State:
 def version() -> str:
     """Fingerprint the painter source and the actual parameters that affect its pixels."""
     with open(facedraw.__file__.replace(".pyc", ".py"), encoding="utf8") as f:
-        mark = f.read() + repr((volumetric(), current()["controls"].hair, facedraw.paint_settings(), facedraw.PORTRAIT_REVISION))
+        mark = f.read() + repr((current()["controls"].hair, facedraw.paint_settings(), facedraw.PORTRAIT_REVISION))
     return hashlib.md5(mark.encode()).hexdigest()[:12]
 
 def save_png(path: str, a: U8) -> str:
@@ -92,13 +90,14 @@ def save_png(path: str, a: U8) -> str:
 def default_texture(px: int = 4096, *, state: State | None = None) -> tuple[str, str]:
     """Paint both channels from one rest state. A change of state or resolution must miss both caches."""
     s = _default_state() if state is None else state
+    bed = setting("oralmotion_v8", "rest_seam")
     mark = repr((version(), px, signature(s)))
     v = hashlib.md5(mark.encode()).hexdigest()[:12]
     a, g = f"{TEX}/face_{px}_{v}.png", f"{TEX}/glow_{v}.png"
     if not os.path.exists(a):
-        _ = save_png(a, draw_face(s, px))
+        _ = save_png(a, draw_face(s, px, lip_bed=bed))
     if not os.path.exists(g):
-        _ = save_png(g, draw_face(s, px // 2, None, True)[1])
+        _ = save_png(g, draw_face(s, px // 2, None, True, lip_bed=bed)[1])
     return a, g
 
 def ear_texture() -> str:
@@ -136,7 +135,7 @@ def _planes(
     g: bpy.types.ShaderNodeTree, light: toon.Socket, given: toon.Socket, soft: float = 0.20
 ) -> tuple[toon.Socket, toon.Socket]:
     """the few flat planes a painter gives the face, as shading normals with a clean border. Only on the head itself
-    (attribute _face: ears and lashes share this group), and only where the round form lies in shade and the plane
+    (attribute _face: ears share this group), and only where the round form lies in shade and the plane
     sees the light: a kite of light on the nose, a patch on the far cheek"""
     from common import toon
 
@@ -480,7 +479,7 @@ def _lean(nt: bpy.types.ShaderNodeTree) -> toon.Socket:
         off = t if off is None else ms("ADD", off, t)
     assert off
     uc, a1, a2, c0, c1 = SIDE
-    # Both the painted band and the 3-D lash tips need the same side-view falloff.
+    # Keep the socket makeup in register with the physical lash tips in profile.
     bottom, start, top, fade = setting("face", "lean_lash")
     k = ms("MULTIPLY", step(ms("ABSOLUTE", vx), c0, c1), ms("MULTIPLY", step(v, bottom, start), step(v, fade, top)))
     inn = ms("MAXIMUM", ms("SUBTRACT", uc, u), 0.0)
@@ -528,25 +527,10 @@ def face_ink() -> bpy.types.Material:
     src = fed(mx.inputs[0])
     at = b.n("ShaderNodeAttribute", attribute_name="inl")
     ge = b.n("ShaderNodeNewGeometry")
-    if volumetric():
-        # Fade the internal nose stroke only up to the three-quarter view. Keep the profile silhouette.
-        head = b.n("ShaderNodeGroup", node_tree=toon.head_axes())
-        turn = ms("ABSOLUTE", vs("DOT_PRODUCT", head.outputs["X"], ge.outputs["Incoming"], out=1))
-        protect = ms("MULTIPLY", at.outputs["Fac"], ms("SUBTRACT", 1.0, b.ramp(turn, 0.805, 0.978)))
-    else:
-        # A painted contour is internal only if the same face lies behind the ink.
-        p = b.n("ShaderNodeVectorMath", operation="ADD")
-        ls(ge.outputs["Position"], p.inputs[0])
-        ls(vs("SCALE", ge.outputs["Incoming"], k=-0.0022), p.inputs[1])
-        r = b.n("ShaderNodeRaycast")
-        r.name = "BEHIND_FACE"
-        toon.sample(r, "_face")
-        ls(p.outputs[0], r.inputs["Position"])
-        ls(vs("SCALE", ge.outputs["Incoming"], k=-1.0), r.inputs["Direction"])
-        put(r.inputs["Length"], 0.13)
-
-        hit = ms("MULTIPLY", r.outputs["Is Hit"], ms("GREATER_THAN", r.outputs["_face"], 0.5))
-        protect = ms("MULTIPLY", hit, ms("SUBTRACT", 1.0, at.outputs["Fac"]))
+    # Fade the internal nose stroke only up to the three-quarter view. Keep the profile silhouette.
+    head = b.n("ShaderNodeGroup", node_tree=toon.head_axes())
+    turn = ms("ABSOLUTE", vs("DOT_PRODUCT", head.outputs["X"], ge.outputs["Incoming"], out=1))
+    protect = ms("MULTIPLY", at.outputs["Fac"], ms("SUBTRACT", 1.0, b.ramp(turn, 0.805, 0.978)))
     ls(ms("MULTIPLY", src, ms("SUBTRACT", 1.0, protect)), mx.inputs[0])
     return m
 
@@ -568,9 +552,8 @@ def live_normal(nt: bpy.types.ShaderNodeTree) -> None:
     b.link(b.vector_math("SCALE", total, k=off), nt.nodes["TOON"].inputs["Normal"])
 
 def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0.14) -> bpy.types.Material:
-    """toon material whose colours come from the painted face. Named nodes: FACE, GLOW (images), GLOW_LEVEL (value),
-    TOON (group)."""
-    from common import toon
+    """Shade the makeup atlas on the closed head. Keep named texture nodes for menu and shot playback."""
+    from common import skin_v8, toon
 
     import bpy
 
@@ -580,10 +563,6 @@ def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0
     nt = tree(m)
     ls = nt.links.new
     g = nt.nodes["TOON"]
-    physical = volumetric()
-    if not physical:
-        _ = setup(g, node_tree=face_group())
-        face_finish(g)
     out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
     uv = _lean(nt)
 
@@ -591,7 +570,7 @@ def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0
         t = nt.nodes.new("ShaderNodeTexImage")
         t.name = nm
         image = _img(p)
-        if physical and not image.packed_file:
+        if not image.packed_file:
             image.pack()
         _ = setup(t, image=image, interpolation=interpolation, extension="EXTEND")
         _ = ls(uv, t.inputs[0])
@@ -613,12 +592,7 @@ def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0
     _ = setup(gr, data_type="RGBA")
     put(gr.inputs[0], 0)
     _ = ls(e.outputs[0], gr.inputs[6])
-    if physical:
-        from common import skin_v8
-
-        skin_v8.connect(nt, g, cr.outputs[2], al.outputs[0])
-    else:
-        _painted_skin(nt, g, cr, al)
+    skin_v8.connect(nt, g, cr.outputs[2], al.outputs[0])
     lv = nt.nodes.new("ShaderNodeValue")
     lv.name = lv.label = "GLOW_LEVEL"
     put(lv.outputs[0], 1.1)
@@ -630,47 +604,7 @@ def face_material(rgb: str, glow: str, name: str = "face", threshold: float = -0
     _ = ls(g.outputs[0], ad.inputs[0])
     _ = ls(em.outputs[0], ad.inputs[1])
     _ = ls(ad.outputs[0], out.inputs["Surface"])
-    if not physical:
-        live_normal(nt)
     return m
-
-def _painted_skin(nt: bpy.types.ShaderNodeTree, g: bpy.types.Node, cr: bpy.types.Node, al: bpy.types.Node) -> None:
-    """Apply the painted skin, iris and brow masks to one toon group."""
-    ls = nt.links.new
-    rm = nt.nodes.new("ShaderNodeMapRange")
-    rm.name = "FACE_RIM"
-    _ = ls(al.outputs[0], rm.inputs["Value"])
-    put(rm.inputs["To Min"], 0.65)
-    put(rm.inputs["To Max"], 0.0)
-    _ = ls(rm.outputs[0], g.inputs["RimScale"])  # no rim light on lashes, eyes and lines
-    tm = nt.nodes.new("ShaderNodeMapRange")
-    tm.name = "FACE_TERM"
-    _ = ls(al.outputs[0], tm.inputs["Value"])
-    put(tm.inputs["To Min"], value(g.inputs["Term"]))
-    put(tm.inputs["To Max"], 0.0)
-    _ = ls(tm.outputs[0], g.inputs["Term"])  # and no coral border on them
-    r = nt.nodes.new("ShaderNodeMix")
-    _ = setup(r, data_type="RGBA")
-    put(r.inputs[6], (*facedraw.RATIO, 1))
-    put(r.inputs[7], (*KEEP, 1))
-    _ = ls(al.outputs[0], r.inputs[0])
-    bk = nt.nodes.new("ShaderNodeMapRange")
-    put(bk.inputs["From Min"], 0.86)
-    put(bk.inputs["From Max"], 0.95)
-    _ = ls(al.outputs[0], bk.inputs["Value"])
-    r0 = r
-    r = nt.nodes.new("ShaderNodeMix")
-    _ = setup(r, data_type="RGBA")
-    put(r.inputs[7], (*KEEP_BROW, 1))
-    _ = ls(bk.outputs[0], r.inputs[0])
-    _ = ls(r0.outputs[2], r.inputs[6])
-    s = nt.nodes.new("ShaderNodeMix")
-    _ = setup(s, data_type="RGBA", blend_type="MULTIPLY")
-    put(s.inputs[0], 1)
-    _ = ls(cr.outputs[2], s.inputs[6])
-    _ = ls(r.outputs[2], s.inputs[7])
-    _ = ls(cr.outputs[2], g.inputs["Base"])
-    _ = ls(s.outputs[2], g.inputs["Shade"])
 
 # ------------------------------------------------------------------ tracks: parameter -> [(frame, value), ...]
 # what a key holds: a number, a mouth (name, weights or vector) or a picture for the iris
@@ -764,7 +698,6 @@ class Job:
     region: str | Box | None
     picture: str
     glow: str
-    physical_mouth: bool = False
 
 @final
 @dataclass(slots=True)
@@ -793,7 +726,7 @@ def _note(outdir: str, sequences: dict[str, Baked]) -> None:
         json.dump(rows, f)
 
 def bake_one(j: Job) -> None:
-    c, e = draw_face(j.state, j.px, j.region, True, physical_mouth=j.physical_mouth)
+    c, e = draw_face(j.state, j.px, j.region, True)
     _ = save_png(j.picture, c)
     _ = save_png(j.glow, e[::2, ::2].copy() if min(e.shape[:2]) > 64 else e)
 
@@ -954,8 +887,6 @@ def apply_face(
     with region=... are layered on top."""
     from common import toon
 
-    import bpy
-
     m = _mat(o)
     nt = tree(m)
     b = toon.Builder(nt)
@@ -1038,21 +969,10 @@ def apply_face(
     _ = ls(alp, ns["FACE_A"].inputs[2])
     _ = ls(glo, ns["GLOW_RGB"].inputs[6])
     _sync_through()
-    if bl.find(bpy.data.objects, "lash_L"):
-        from common import lashes
-
-        lashes.wear_face()
-        if whole and whole.lid:
-            lashes.play(whole.lid)
-        elif whole:  # baked before bake_face wrote the closures
-            lashes.show(False)
-            if whole.f1 > whole.f0:
-                say(f"LASHES hidden: no closures of the lids in {outdir}/face.json, bake the face again")
     return m
 
 def set_glow(o: bpy.types.Object | bpy.types.Material | None, level: float, frame: float | None = None) -> None:
-    """strength of the painted emission (eye_glow, reflections). 0 off, 1 as painted (default 1.1), 3-8 to drive
-    bloom"""
+    """Strength of the separate emission atlas, independent of optical material highlights."""
     n = tree(_mat(o)).nodes["GLOW_LEVEL"].outputs[0]
     put(n, float(level))
     if frame is not None:

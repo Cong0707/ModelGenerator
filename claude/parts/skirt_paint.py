@@ -5,16 +5,15 @@ from dataclasses import dataclass
 import math
 from typing import Final, Literal, NamedTuple
 
-from common import stitch
+from common import fabric_paint as fabric, stitch
+from common.fabric_paint import Line, lerp
 from common.stitch import CREAM, GOLD, GOLDW, SILK, SILKD, TAU, Ramp, Thread, rnd, ss, wave
-from common.kinds import F32, F64, Floats
+from common.kinds import F32, F64
 
 import numpy as np
 
 # width of the cloth at a height, per metre of its hem
 type Scale = Callable[[float], float]
-# an edge of a braid: place on the cloth for a way along it
-type Line = Callable[[float], tuple[float, float]]
 # distance from the edge, width, colours, metal
 type Cord = tuple[float, float, Thread, float]
 # u and v at the start, u and v at the end, width, side, depth
@@ -186,9 +185,6 @@ def gv(v: F64) -> F64:
 def gv_inv(f: F64) -> F64:
     return np.where(f < FLOW, f / FLOW * VLOW, VLOW + (f - FLOW) / (1 - FLOW) * (VMAX - VLOW))
 
-def lerp(a: float, b: float, t: float) -> float:
-    return a + (b - a) * t
-
 SILK2: Final[Thread] = ("#AB4729", "#E1744E", "#F7B392")
 # three dye lots of the same orange: no two leaves are quite equal
 SILK3: Final[Thread] = ("#9C3A20", "#D05F3C", "#ED9670")
@@ -294,33 +290,15 @@ class Panel(stitch.Sheet):
         spal: Thread | None = None,
     ) -> None:
         """upright twig: curved stem, leaf pairs that open downwards, tip leaf. s = height in metres"""
-        a = math.radians(ang)
-        d = np.array([math.cos(a), math.sin(a)])
-        n = np.array([-d[1], d[0]])
+        def leaves():
+            step = 0.40 / max(1, pairs - 1) if pairs > 2 else 0.24
+            for k in range(pairs):
+                length = s * (0.185 + 0.045 * k)
+                yield stem - k * step, 36 + 9 * k, length, length * 0.40
 
-        def f(t: float) -> F64:
-            return np.array([x, y]) + d * s * t + n * lean * s * t * t
-
-        def at(t: float) -> Spot:
-            return float(f(t)[0]), float(f(t)[1])
-
-        self.cord(
-            ps=[f(0), f(0.3), f(0.6), f(0.80)],
-            w=0.0016 if s > 0.05 else 0.0012,
-            pal=spal or SILKD,
-            metal=0.0,
-            taper=0.45,
-            n=6,
-        )
-        e = f(1) - f(0.74)
-        tip = math.degrees(math.atan2(e[1], e[0]))
-        self.leaf(*at(0.74), tip, s * 0.26, s * 0.090, pal=pal)
-        for k in range(pairs):
-            t = stem - k * (0.40 / max(1, pairs - 1) if pairs > 2 else 0.24)
-            z = 0.185 + 0.045 * k
-            g = 36 + 9 * k
-            self.leaf(*at(t), tip + g, s * z, s * z * 0.40, -0.12, pal)
-            self.leaf(*at(t - 0.035), tip - g, s * z * 0.94, s * z * 0.40, 0.12, pal)
+        fabric.leafy_stem(self, (x, y), ang, s, lean, spal or SILKD, 0.0016 if s > 0.05 else 0.0012,
+                          (0, 0.3, 0.6, 0.80), 0.45, (0.74, 0.26, 0.090), leaves(),
+                          stagger=0.035, bend=0.12, shorter=0.94, dye=pal, samples=6)
 
     def damask(
         self, x: float, y: float, height: float, width: float, flip: int = 1, top: float = 0.0, kind: int = 0
@@ -328,73 +306,41 @@ class Panel(stitch.Sheet):
         """symmetrical vine scroll, the big embroidery motif of the hems. height, width in metres. Stems are
         wrapped cord, leaves satin stitch with a gold edge, gold beads sit where the stems meet"""
 
-        k = height / 134.0
-        h = width / 78.0
-
-        def p(a: float, b: float) -> Spot:
-            return (x + a * h * flip, y + b * k)
-
-        leaves: list[tuple[Spot, float, float, float, float]] = []
-        beads: list[tuple[Spot, float]] = []
-
-        def st(ps: Sequence[Spot], w0: float, w1: float, pal: Thread = SILKD) -> None:
-            self.cord([p(*q) for q in ps], w0 * 0.86e-3, pal, metal=0.0, taper=1 - w1 / w0, n=7)
-
-        def lf(a: float, b: float, ang: float, length: float, w: float, bend: float = 0.0) -> None:
-            if flip < 0:
-                ang = 180 - ang
-                bend = -bend
-            leaves.append((p(a, b), ang, length * k, w * k, bend))
-
-        def bead(a: float, b: float, r: float) -> None:
-            beads.append((p(a, b), r * 1e-3))
-
-        for g in (1, -1):
-
-            def m(ps: Sequence[Spot]) -> list[Spot]:
-                return [(a * g, b) for a, b in ps]
-
-            def mirrored(q: float) -> float:
-                return q if g > 0 else 180 - q
-
-            def bd(q: float) -> float:
-                return q * g
-
-            st(m([(0, 21), (9, 28.5), (20, 29.5), (30, 35), (36.5, 46), (37, 55)]), 1.9, 0.8)  # low arc
-            st(m([(0, 21), (8.5, 30), (9.5, 41), (3, 50), (-1.0, 54)]), 1.8, 1.2)  # ogee
-            st(m([(0, 51), (8, 57), (17, 64), (21.5, 74), (20.5, 84)]), 1.6, 0.8)  # upper branch
-            st(m([(20, 29.5), (26, 24), (31, 18)]), 1.2, 0.7)
-            # little gold tendrils
-            st(m([(30, 35), (34.5, 37), (38.5, 33.5), (37.5, 29.5), (34.4, 30.4)]), 0.95, 0.55, GOLD)
-            st(m([(17, 64), (22.5, 62.5), (25.5, 58.6), (23.2, 55.4), (20.6, 57.4)]), 0.95, 0.55, GOLD)
-            lf(2.0 * g, 19.5, mirrored(-12), 21, 7.4, bd(-0.42))
-            lf(1.2 * g, 18.0, mirrored(-58), 11, 5.0, bd(-0.30))
-            lf(27 * g, 22.5, mirrored(-44), 15, 7.4, bd(-0.18))  # foot leaves
-            lf(37 * g, 53, mirrored(104), 13, 7, bd(0.12))
-            lf(35.5 * g, 42, mirrored(38), 11, 6)
-            lf(30 * g, 35, mirrored(118), 12, 6.4, bd(-0.14))  # end of the low arc
+        design = fabric.Motif(self, (x, y), (width / 78.0, height / 134.0), flip,
+                              cord_unit=0.86e-3, bead_unit=1e-3, samples=7)
+        # 半幅底稿，三种枝梢分别是叶片、花苞与卷须。
+        for side in (1, -1):
+            design.stems(side, SILKD, [
+                ([(0, 21), (9, 28.5), (20, 29.5), (30, 35), (36.5, 46), (37, 55)], 1.9, 0.8),
+                ([(0, 21), (8.5, 30), (9.5, 41), (3, 50), (-1.0, 54)], 1.8, 1.2),
+                ([(0, 51), (8, 57), (17, 64), (21.5, 74), (20.5, 84)], 1.6, 0.8),
+                ([(20, 29.5), (26, 24), (31, 18)], 1.2, 0.7),
+            ])
+            design.stems(side, GOLD, [
+                ([(30, 35), (34.5, 37), (38.5, 33.5), (37.5, 29.5), (34.4, 30.4)], 0.95, 0.55),
+                ([(17, 64), (22.5, 62.5), (25.5, 58.6), (23.2, 55.4), (20.6, 57.4)], 0.95, 0.55),
+            ])
+            design.foliage(side, [
+                (2.0, 19.5, -12, 21, 7.4, -0.42), (1.2, 18.0, -58, 11, 5.0, -0.30),
+                (27, 22.5, -44, 15, 7.4, -0.18), (37, 53, 104, 13, 7, 0.12),
+                (35.5, 42, 38, 11, 6), (30, 35, 118, 12, 6.4, -0.14),
+            ])
             if kind == 0:
-                lf(20.5 * g, 82, mirrored(100), 15, 7.6, bd(0.10))
-                lf(21 * g, 75, mirrored(40), 14, 7, bd(-0.12))
-                lf(19.5 * g, 69, mirrored(146), 13, 6.4, bd(0.12))  # end of the upper branch: leaves | a bud | a curl
+                design.foliage(side, [(20.5, 82, 100, 15, 7.6, 0.10), (21, 75, 40, 14, 7, -0.12),
+                                      (19.5, 69, 146, 13, 6.4, 0.12)])
             elif kind == 1:
-                for q, l_ in ((-34, 9), (34, 9), (0, 11.5)):
-                    lf(20.5 * g, 83, mirrored(92 + q), l_, 5.4)
-                lf(20.8 * g, 76, mirrored(24), 12, 6, bd(-0.12))
-                lf(19.0 * g, 68, mirrored(150), 11, 5.6, bd(0.12))
-                bead(20.5 * g, 83.4, 1.1)
+                design.foliage(side, [(20.5, 83, 92 + q, ln, 5.4) for q, ln in ((-34, 9), (34, 9), (0, 11.5))])
+                design.foliage(side, [(20.8, 76, 24, 12, 6, -0.12), (19.0, 68, 150, 11, 5.6, 0.12)])
+                design.jewels(side, [(20.5, 83.4, 1.1)])
             else:
-                st(m([(20.5, 84), (23.5, 91), (29.5, 92.5), (32, 87), (28.5, 83.5), (26.2, 86)]), 1.1, 0.5)
-                lf(21 * g, 79, mirrored(150), 14, 6.8, bd(0.14))
-                lf(21 * g, 73, mirrored(18), 12, 6, bd(-0.12))
-                bead(26.6 * g, 86.4, 1.1)
-            lf(9.2 * g, 40, mirrored(62), 12, 7, bd(-0.2))
-            lf(5 * g, 56, mirrored(-28), 10, 6)
-            lf(0, 75, mirrored(50), 19, 8.6, bd(-0.12))
-            lf(3.6 * g, 99, mirrored(20), 7, 4.6)  # V leaves of the stem
-            for q in ((37.6, 30.6), (22.6, 58.4)):
-                bead(q[0] * g, q[1], 0.95)
-        st([(0, 51), (0, 74), (0 + top * 0.4, 100), (top, 118)], 1.7, 0.9)
+                curl = [(20.5, 84), (23.5, 91), (29.5, 92.5), (32, 87), (28.5, 83.5), (26.2, 86)]
+                design.stems(side, SILKD, [(curl, 1.1, 0.5)])
+                design.foliage(side, [(21, 79, 150, 14, 6.8, 0.14), (21, 73, 18, 12, 6, -0.12)])
+                design.jewels(side, [(26.6, 86.4, 1.1)])
+            design.foliage(side, [(9.2, 40, 62, 12, 7, -0.2), (5, 56, -28, 10, 6),
+                                  (0, 75, 50, 19, 8.6, -0.12), (3.6, 99, 20, 7, 4.6)])
+            design.jewels(side, [(37.6, 30.6, 0.95), (22.6, 58.4, 0.95)])
+        design.stems(1, SILKD, [([(0, 51), (0, 74), (top * 0.4, 100), (top, 118)], 1.7, 0.9)])
         a0 = 90 - top * 1.6
         for yy, ln, w, g in (
             ((106, 14.5, 7, 50), (115, 12.5, 6.2, 44), (123, 9.5, 4.8, 36))
@@ -402,15 +348,11 @@ class Panel(stitch.Sheet):
             else ((104, 11, 5.4, 60), (110, 11.5, 5.4, 52), (116, 11, 5.2, 46), (122, 9.5, 4.6, 40))
         ):
             q = top * (yy - 100) / 24.0
-            lf(q, yy, a0 - g, ln, w, 0.10)
-            lf(q, yy, a0 + g, ln * 0.96, w, -0.10)
-        lf(top, 122, a0, 14.5, 6.2)
-        for b, size in ((21, 1.7), (51.5, 1.7), (75.5, 1.35), (28.5, 0.95), (33, 0.80), (36.8, 0.65)):
-            bead(0, b, size)
-        for at, ang, ln, w, bend in leaves:
-            self.leaf(*at, ang, ln, w, bend)
-        for at, size in beads:
-            self.knot(*at, size)
+            design.foliage(1, [(q, yy, a0 - g, ln, w, 0.10), (q, yy, a0 + g, ln * 0.96, w, -0.10)])
+        design.foliage(1, [(top, 122, a0, 14.5, 6.2)])
+        dots = ((21, 1.7), (51.5, 1.7), (75.5, 1.35), (28.5, 0.95), (33, 0.80), (36.8, 0.65))
+        design.jewels(1, [(0, b, size) for b, size in dots])
+        design.finish()
 
     def sunflower(
         self, x: float, y: float, rs: float, pal: Thread | None = None, seed: int = 0, tend: bool = True
@@ -422,45 +364,18 @@ class Panel(stitch.Sheet):
         t = np.linspace(0, TAU, 56)
         cr = pal is CREAM
         if tend:
+            vine = [(0.12, -1.02), (0.55, -1.22), (1.05, -1.10), (1.55, -1.30)]
             for g in (1, -1):
-                self.cord(
-                    ps=[
-                        (x + g * rs * 0.12, y - rs * 1.02),
-                        (x + g * rs * 0.55, y - rs * 1.22),
-                        (x + g * rs * 1.05, y - rs * 1.10),
-                        (x + g * rs * 1.55, y - rs * 1.30),
-                    ],
-                    w=0.0013,
-                    pal=CREAM if cr else SILKD,
-                    metal=0.0,
-                    taper=0.5,
-                    n=7,
-                )
-        for i in range(13):
-            a = i * 360 / 13 + r.normal(0, 1.6)
-            ls = rs * (0.60 + 0.04 * r.random()) * (1.0 if i % 2 else 0.93)
-            a_all = math.radians(a)
-            self.leaf(
-                x=x + rs * 0.39 * math.cos(a_all),
-                y=y + rs * 0.39 * math.sin(a_all),
-                ang=a,
-                length=ls,
-                w=rs * 0.200,
-                bend=r.normal(0, 0.04),
-                pal=pal,
-                rim=(0.00070, GOLD),
-                bare=cr,
-                phi=48.0,
-                up=(1.16, 0.80, 0.50),
-                lo=(1.16, 0.80, 0.50),
-            )
-
-        def o(q: float) -> F64:
-            return np.stack([x + q * rs * np.cos(t), y + q * rs * np.sin(t)], 1)
-
-        self.cord(o(0.285), rs * 0.080, GOLD, n=0, metal=1.0)
-        self.cord(o(0.200), rs * 0.075, CREAM if cr else SILK, n=0, metal=0.0)
-        self.cord(o(0.125), rs * 0.060, GOLD, n=0, metal=1.0)
+                self.cord([(x + g * rs * u, y + rs * v) for u, v in vine], 0.0013, CREAM if cr else SILKD,
+                          metal=0.0, taper=0.5, n=7)
+        rays = fabric.petals(r, 13, (x, y), rs, inner=0.39, length=(0.60, 0.04), alternate=0.93, twist=1.6, curve=0.04)
+        for u, v, angle, length, bend in rays:
+            self.leaf(u, v, angle, length, rs * 0.200, bend, pal=pal, rim=(0.00070, GOLD), bare=cr,
+                      phi=48.0, up=(1.16, 0.80, 0.50), lo=(1.16, 0.80, 0.50))
+        for q, w, thread, metal in ((0.285, 0.080, GOLD, 1.0), (0.200, 0.075, CREAM if cr else SILK, 0.0),
+                                    (0.125, 0.060, GOLD, 1.0)):
+            ring = np.stack([x + q * rs * np.cos(t), y + q * rs * np.sin(t)], 1)
+            self.cord(ring, rs * w, thread, n=0, metal=metal)
         self.knot(x, y, rs * 0.085)
         self.sprig(x + rs * 0.10, y + rs * 0.86, 86, rs * 1.05, 2, pal, 0.55, spal=CREAM if cr else None)
         if tend:
@@ -496,23 +411,15 @@ class Panel(stitch.Sheet):
 
     def bands(self, e: float, sg: int, sc: Scale, rows: Sequence[Cord]) -> None:
         """parallel cords along a side edge at hem position e"""
+        t = np.linspace(-0.002, 1.0, 60)
         for o, w, pal, me in rows:
-            t = np.linspace(-0.002, 1.0, 60)
-            self.cord(
-                ps=np.stack([e + sg * o / np.array([sc(q) for q in t]), t], 1),
-                w=w / sc(0.2),
-                pal=pal,
-                pitch=w * 1.15,
-                metal=me,
-                n=0,
-            )
+            self.cord(fabric.offset_path(e, sg * o, sc, t), w / sc(0.2), pal, pitch=w * 1.15, metal=me, n=0)
 
 # ================================================================ panels
 def front_hem(s: Panel) -> None:
     """hem of the white front: rolled edge, two rows of stitches, two silk cords with gold between them"""
     s.rolled()
-    s.sew([(0, 0.0058), (s.um, 0.0058)], "#EDE1DB")
-    s.sew([(0, 0.0084), (s.um, 0.0084)], "#EDE1DB")
+    fabric.seams(s, (0, s.um), (0.0058, 0.0084), col="#EDE1DB")
     s.tone[:] = np.clip(s.tone + 0.10 * np.exp(-(((s.ys_mm - 0.0106) / 0.0008) ** 2)), 0, 1.35)
     s.hline(0.0122, 0.00085, GOLD, 1.0)
     s.hline(0.0150, 0.0020, SILK, 0.0)
@@ -524,13 +431,8 @@ def front_hem(s: Panel) -> None:
 
 def scallops(s: Panel, u0: float, u1: float, y: float, h: float = 0.0036, step: float = 0.0118) -> None:
     """a row of small gold arches with a bead at every foot: the border the big motifs stand on"""
-    n = max(1, round((u1 - u0) / step))
-    d = (u1 - u0) / n
-    q = np.linspace(0, 1, 13)
-    for i in range(n):
-        s.cord(np.stack([u0 + d * (i + q), y + h * np.sin(np.pi * q) ** 0.8], 1), 0.00095, GOLD, n=0)
-    for i in range(n + 1):
-        s.knot(u0 + d * i, y + 0.0001, 0.00115)
+    fabric.lace_arcs(s, (u0, u1), y, h, step, power=0.8, samples=13, width=0.00095,
+                     thread=GOLD, bead=(0.0001, 0.00115))
 
 def tex_front(info: FrontInfo, p: str, sheet: type[Panel] = Panel) -> None:
     s = sheet(info.umax, width=8192, seed=3)
@@ -739,7 +641,7 @@ def swag(s: Panel, d: Drape, amp: float = 1.0) -> None:
 def hem_trim(s: Panel, seed: int, gold: float = 0.0082) -> None:
     """edge of the white overskirt: gold lace, a silk band between two fine lines"""
     um = s.um
-    s.braid(lambda t: (t, -0.0010), lambda t: (t, gold), um, seed=seed)
+    fabric.braided_trim(s, um, (-0.0010, gold), seed)
     s.sew([(0, gold + 0.0022), (um, gold + 0.0022)], "#EDE1DB")
     s.hline(0.0148, 0.0013, SILKD, 0.0)
     s.hline(0.0184, 0.0032, SILK2, 0.0)
@@ -868,10 +770,6 @@ def tex_over(info: OverInfo, p: str, sheet: type[Panel] = Panel) -> None:
                     kind=(i + k) % 3,
                 )
     for u, sg, sc in info.edges:  # turned front edge: thin orange lining and gold cord
-
-        def f(o: float) -> Line:
-            return lambda t: (u + sg * o / sc(t), t)
-
         xs = np.interp(s.ys, np.linspace(0, 1.02, 60), [sg * 0.0052 / sc(q) for q in np.linspace(0, 1.02, 60)])[:, None]
         cov = np.clip((xs * sg - (s.xs_mm - u) * sg) / s.dx + 0.5, 0, 1) * ((s.xs_mm - u) * sg > -0.002)
         i = int(0.03 / s.dx)
@@ -882,39 +780,25 @@ def tex_over(info: OverInfo, p: str, sheet: type[Panel] = Panel) -> None:
             col=stitch.hexc("#DE6238") * np.ones((*cov[:, ix].shape, 1), stitch.F),
             h=0.0003,
         )
-        s.braid(f(0.0046), f(0.0082), 1.0, seed=seed + 5, n=60)
+        fabric.braided_trim(s, 1.0, (0.0046, 0.0082), seed + 5, side=(u, sg, sc), samples=60)
     s.save(p)
 
 def diaper(s: Panel, amp: float = 0.17, cell: float = 0.0150) -> F32:
     """woven figure in the black cloth: a net of lozenges with a small sun of 24 rays in every one. Only a breath
     lighter than the ground"""
-    x = s.xs_mm / cell
-    y = s.ys_mm / (cell * 1.18)
-    c1, c2 = x + y, x - y
-
-    def f(q: Floats) -> Floats:
-        return np.abs(q - np.round(q))
-
-    net = np.maximum(np.exp(-((f(c1) / 0.030) ** 2)), np.exp(-((f(c2) / 0.030) ** 2)))
-    i = np.round(c1 - 0.5)
-    j = np.round(c2 - 0.5)
-    cx, cy = (i + j + 1) / 2, (i - j) / 2
-    dx, dy = (x - cx), (y - cy) * 1.18
-    d = np.hypot(dx, dy)
-    a = np.arctan2(dy, dx)
-    fi = np.clip(cell * 0.205 * TAU / 24 / (2.4 * np.maximum(s.dx, s.dy)) - 0.5, 0, 1)[:, None]
-    ray = np.exp(-(((d - 0.205) / 0.075) ** 2)) * (0.675 + (0.65 * (np.cos(a * 24) > 0) - 0.325) * fi)
-    dot = np.exp(-((d / 0.055) ** 2))
-    ring = np.exp(-(((d - 0.10) / 0.020) ** 2))
-    return (np.clip(net * 0.75 + ray + dot + ring * 0.8, 0, 1) * amp).astype(stitch.F)
+    lattice = fabric.figured_grid(s.xs_mm, s.ys_mm, cell, 0.030, aspect=1.18, rays=24,
+                                  halo=(0.205, 0.075), dot=0.055, ring=(0.10, 0.020),
+                                  resolution=2.4 * np.maximum(s.dx, s.dy))
+    return (lattice * amp).astype(stitch.F)
 
 def twill(s: Panel, amp: float = 0.03, pitch: float = 0.0014) -> F32:
     """diagonal rib of the weave; it fades where the picture is too coarse to hold it"""
-    return (
-        amp
-        * np.clip(pitch / (3.2 * np.maximum(s.dx, s.dy)) - 0.7, 0, 1)[:, None]
-        * np.sin((s.xs_mm + s.ys_mm) * TAU / pitch)
-    ).astype(stitch.F)
+    return fabric.metric_twill(s.xs_mm, s.ys_mm, pitch, amp,
+                               resolution=3.2 * np.maximum(s.dx, s.dy), fade=0.7).astype(stitch.F)
+
+def figured_silk(s: Panel) -> None:
+    grain = diaper(s) + twill(s, 0.018)
+    s.light[:] = np.clip(s.light + grain * (1 - 0.6 * np.clip(s.tone, 0, 1)), 0, 1)
 
 def tex_black(info: BlackInfo, p: str, sheet: type[Panel] = Panel) -> None:
     seed = info.seed
@@ -933,7 +817,7 @@ def tex_black(info: BlackInfo, p: str, sheet: type[Panel] = Panel) -> None:
             * (0.7 + 0.3 * wave(s.ys_mm[:, 0], 0.4, k)[:, None])
             * np.where((s.xs_mm - u) * s_ > 0, 1, np.exp(-((q * 1.6) ** 2))),
         )
-    s.light[:] = np.clip(s.light + (diaper(s) + twill(s, 0.018)) * (1 - 0.6 * np.clip(s.tone, 0, 1)), 0, 1)
+    figured_silk(s)
     for f in info.drape.folds:
         sg = 1 if f.low > f.edge else -1
         # thin warm piping on the folded edge
@@ -946,46 +830,29 @@ def tex_black(info: BlackInfo, p: str, sheet: type[Panel] = Panel) -> None:
     # front edge
     f0, d, sc = front
 
-    def edge_at(o: float) -> Line:
-        return lambda t: (f0 + d * o / sc(t), t)
-
     def ins(o: float) -> float:
         return f0 + d * o
 
     far = behind.at
 
     def hb(v0: float, v1: float, o: float, sd: int, cut: float = 1.0) -> None:
-        s.clip(
-            [
-                (ins(o), v0 - 0.003),
-                (far + d * 0.05, v0 - 0.003),
-                (far + d * 0.05, v1 + 0.003),
-                (ins(o + (v1 - v0) * cut), v1 + 0.003),
-                (ins(o), v0),
-            ]
-        )
-        s.braid(lambda t: (t, v0), lambda t: (t, v1), um, seed=sd)
-        s.clip()
+        start, stop = v0 - 0.003, v1 + 0.003
+        outside = far + d * 0.05
+        mitre = [(ins(o), start), (outside, start), (outside, stop),
+                 (ins(o + (v1 - v0) * cut), stop), (ins(o), v0)]
+        fabric.braided_trim(s, um, (v0, v1), sd, clip=mitre)
 
     hb(-0.0010, 0.0082, -0.001, seed)
     hb(0.0163, 0.0230, 0.0163, seed + 1, 0.0)
     s.hline(0.0302, 0.0015, GOLDW, 1.0, min(ins(0.031), far), max(ins(0.031), far))
     s.sew([(min(ins(0.012), far), 0.0118), (max(ins(0.012), far), 0.0118)], "#4A4246")
     s.sew([(min(ins(0.030), far), 0.0262), (max(ins(0.030), far), 0.0262)], "#4A4246")
-    s.clip(
-        [
-            (ins(-0.01), -0.003),
-            (ins(-0.0010), -0.003),
-            (ins(ew + 0.0008), ew),
-            (ins(ew + 0.004), 1.02),
-            (ins(-0.01), 1.02),
-        ]
-    )
-    s.braid(edge_at(-0.0014), edge_at(ew), 1.0, seed=seed + 2, n=60)
-    s.clip()
+    mitre = [(ins(-0.01), -0.003), (ins(-0.0010), -0.003), (ins(ew + 0.0008), ew),
+             (ins(ew + 0.004), 1.02), (ins(-0.01), 1.02)]
+    fabric.braided_trim(s, 1.0, (-0.0014, ew), seed + 2, side=front, clip=mitre, samples=60)
     s.bands(f0, d, sc, [(0.0176, 0.0024, GOLDW, 1.0)])
     t = np.linspace(0.012, 1.0, 50)
-    s.sew(np.stack([f0 + d * 0.0122 / np.array([sc(q) for q in t]), t], 1), "#4A4246", n=0)
+    s.sew(fabric.offset_path(f0, d * 0.0122, sc, t), "#4A4246", n=0)
     s.corner(ins(0.0335), 0.0345, 0.0135, gu=1 if d > 0 else -1)
     for k, (u, y, rs) in enumerate(info.flowers):
         s.sunflower(u, y, rs, seed=k + seed)
@@ -1010,18 +877,8 @@ def tex_band(info: BandInfo, p: str) -> None:
 
 def satinfolds(s: Panel, creases: Sequence[Crease]) -> None:
     """folds of silk: the crest beside every crease takes a long light"""
-    for u0, v0, u1, v1, w, sd, am in creases:
-        s.fold(
-            p=[(u0, v0), (lerp(u0, u1, 0.22), lerp(v0, v1, 0.33)), (lerp(u0, u1, 0.62), lerp(v0, v1, 0.68)), (u1, v1)],
-            w=w,
-            side=sd,
-            amp=am,
-            grow=0.5,
-            die=0.85,
-            crease=0.7,
-            lift=1.0,
-            start=0.004,
-        )
+    fabric.fold_rows(s, creases, [(0.22, 0.33), (0.62, 0.68)],
+                     grow=0.5, die=0.85, crease=0.7, lift=1.0, start=0.004)
 
 def tex_orange(info: OrangeInfo, p: str, sheet: type[Panel] = Panel) -> None:
     s = sheet(info.umax, width=2048, height=3584, seed=60, cloth="orange")
@@ -1040,16 +897,10 @@ def tex_orange(info: OrangeInfo, p: str, sheet: type[Panel] = Panel) -> None:
     s.light[:] = np.clip(s.light + twill(s, 0.025, 0.0011), 0, 1)
     e = info.drape.edges[0]
 
-    def edge_at(o: float) -> Line:
-        return lambda t: (e.at + e.into * o / e.scale(t), t)
-
-    ew = 0.0088
-    s.clip([(0, -0.003), (um, -0.003), (um, 0.0110), (0.0096, 0.0110)])
-    s.braid(lambda t: (t, -0.0010), lambda t: (t, 0.0096), um, seed=61)
-    s.clip()
-    s.clip([(-0.01, -0.003), (-0.0010, -0.003), (0.0104, 0.0104), (0.02, 1.0), (-0.01, 1.0)])
-    s.braid(edge_at(-0.0014), edge_at(ew), 1.0, seed=62, n=60)
-    s.clip()
+    fabric.braided_trim(s, um, (-0.0010, 0.0096), 61,
+                        clip=[(0, -0.003), (um, -0.003), (um, 0.0110), (0.0096, 0.0110)])
+    fabric.braided_trim(s, 1.0, (-0.0014, 0.0088), 62, side=e, samples=60,
+                        clip=[(-0.01, -0.003), (-0.0010, -0.003), (0.0104, 0.0104), (0.02, 1.0), (-0.01, 1.0)])
     s.hline(0.0170, 0.0014, CREAM, 1.0, 0.0165, um)
     s.bands(*e, [(0.0160, 0.0014, CREAM, 1.0)])
     x, y = info.flower
@@ -1089,17 +940,8 @@ def tex_flounce(p: str) -> None:
     s.light[:] = (0.34 * np.exp(-(((c + 0.05) / 0.13) ** 2)) * ss(0.75, 0.05, v)).astype(stitch.F)
     for k in range(8):
         q = np.random.default_rng(100 + k)
-
-        def x(a: float) -> float:
-            return (k + a) * ux
-
-        def y(b: float) -> float:
-            return b * vy
-
-        def n() -> float:
-            return q.normal()
-
-        for a, ln, v1, w, sd, am in (
+        n = q.normal
+        rows = (
             (0.06 + 0.03 * n(), 0.02, 0.02, 0.115, 1, 0.95),
             (0.93 + 0.03 * n(), -0.02, 0.06, 0.105, -1, 0.85),
             (0.33 + 0.05 * n(), 0.03, 0.46 + 0.12 * n(), 0.070, 1, 0.62),
@@ -1107,33 +949,13 @@ def tex_flounce(p: str) -> None:
             (0.48 + 0.05 * n(), 0.01, 0.66 + 0.06 * n(), 0.050, 1 if k % 2 else -1, 0.60),
             (0.20 + 0.03 * n(), 0.015, 0.70, 0.035, -1, 0.55),
             (0.80 + 0.03 * n(), -0.01, 0.72, 0.035, 1, 0.55),
-        ):
-            s.fold(
-                p=[
-                    (x(a), y(1.02)),
-                    (x(a + ln * 0.4), y(lerp(1.0, v1, 0.35))),
-                    (x(a + ln), y(lerp(1.0, v1, 0.70))),
-                    (x(a + ln * 1.4 + 0.01 * n()), y(v1)),
-                ],
-                w=w * ux,
-                side=sd,
-                amp=am,
-                grow=0.30,
-                die=0.85,
-                crease=0.7,
-                start=0.001,
-            )
-        a = 0.42 + 0.16 * q.random()
-        s.fold(
-            p=[(x(a), -0.001), (x(a + 0.02), y(0.18)), (x(a + 0.03 * n()), y(0.34 + 0.12 * q.random()))],
-            w=0.022 * ux,
-            side=1 if q.random() < 0.5 else -1,
-            amp=0.42,
-            grow=3.0,
-            die=1.2,
-            crease=0.35,
-            start=0.001,
         )
+        fabric.repeat_pleats(s, q, k, (ux, vy), rows, head=1.02, controls=((0.4, 0.35, 0), (1, 0.70, 0)),
+                             tip=(1.4, 0.01), grow=0.30, die=0.85, crease=0.7, start=0.001)
+        a = 0.42 + 0.16 * q.random()
+        flute = [((k + a) * ux, -0.001), ((k + (a + 0.02)) * ux, 0.18 * vy),
+                 ((k + (a + 0.03 * n())) * ux, (0.34 + 0.12 * q.random()) * vy)]
+        s.fold(flute, 0.022 * ux, 1 if q.random() < 0.5 else -1, 0.42, grow=3.0, die=1.2, crease=0.35, start=0.001)
     s.rolled(0.0021)
     for a, b in ((-0.05, 4.02), (3.98, 8.05)):
         s.sew([(a * ux, 0.0050), (b * ux, 0.0050)], "#EDE1DB", 0.0020, 0.0009, 0.00048)
@@ -1150,16 +972,8 @@ def tex_under(p: str) -> None:
     for k in range(11):
         x = (k + 0.5 + 0.5 * r.uniform(-0.5, 0.5)) * 0.120 / 11
         ls = r.uniform(0.006, 0.011)
-        s.fold(
-            p=[(x, -0.001), (x + 0.0004 * r.normal(), ls * 0.5), (x + 0.0010 * r.normal(), ls)],
-            w=0.0034,
-            side=1 if k % 2 else -1,
-            amp=r.uniform(0.45, 0.75),
-            grow=0.6,
-            die=0.9,
-            crease=0.6,
-            start=0.002,
-        )
+        fabric.tuck(s, r, x, 0, ls, (0.0004, 0.0010), 0.0034, (0.45, 0.75), head=-0.001,
+                    side=1 if k % 2 else -1, grow=0.6, die=0.9, crease=0.6, start=0.002)
     # a tuck is a narrow fold that lies downwards: a light edge, shade below it, stitches above it
     for j, y in enumerate((0.0135, 0.0225, 0.0315)):
         q = s.ys_mm - y + 0.00022 * np.sin(2 * a + j * 2.0) + 0.00012 * np.sin(5 * a + j)
@@ -1187,34 +1001,16 @@ def tex_petti(p: str) -> None:
     s.light[:] = (0.36 * np.exp(-(((c + 0.04) / 0.13) ** 2)) * ss(0.95, 0.10, v)).astype(stitch.F)
     for k in range(8):
         q = np.random.default_rng(300 + k)
-
-        def n() -> float:
-            return q.normal()
-
-        def y(b: float) -> float:
-            return b * vy
-
-        for a, v1, w, sd, am in (
-            (0.04 + 0.02 * n(), 0.10, 0.10, 1, 0.90),
-            (0.95 + 0.02 * n(), 0.14, 0.09, -1, 0.80),
-            (0.30 + 0.04 * n(), 0.52 + 0.08 * n(), 0.06, 1, 0.60),
-            (0.68 + 0.04 * n(), 0.46 + 0.08 * n(), 0.06, -1, 0.62),
-            (0.50 + 0.03 * n(), 0.74, 0.045, 1 if k % 2 else -1, 0.52),
-        ):
-            s.fold(
-                p=[
-                    ((k + a) * ux, y(1.01)),
-                    ((k + a + 0.01 * n()) * ux, y(lerp(1.0, v1, 0.5))),
-                    ((k + a + 0.02 * n()) * ux, y(v1)),
-                ],
-                w=w * ux,
-                side=sd,
-                amp=am,
-                grow=0.35,
-                die=0.85,
-                crease=0.6,
-                start=0.001,
-            )
+        n = q.normal
+        rows = (
+            (0.04 + 0.02 * n(), 0, 0.10, 0.10, 1, 0.90),
+            (0.95 + 0.02 * n(), 0, 0.14, 0.09, -1, 0.80),
+            (0.30 + 0.04 * n(), 0, 0.52 + 0.08 * n(), 0.06, 1, 0.60),
+            (0.68 + 0.04 * n(), 0, 0.46 + 0.08 * n(), 0.06, -1, 0.62),
+            (0.50 + 0.03 * n(), 0, 0.74, 0.045, 1 if k % 2 else -1, 0.52),
+        )
+        fabric.repeat_pleats(s, q, k, (ux, vy), rows, head=1.01, controls=((0, 0.5, 0.01),),
+                             tip=(0, 0.02), grow=0.35, die=0.85, crease=0.6, start=0.001)
     m = 56
     w = 8 * ux / m
 
@@ -1225,22 +1021,10 @@ def tex_petti(p: str) -> None:
     for k in range(m):
         x = (k + 0.5) * w
         hole(x, 0.0066, 0.0019, 0.0026)
-        s.cord(
-            ps=[(x + 0.0027 * math.cos(t), 0.0066 + 0.0034 * math.sin(t)) for t in np.linspace(0, TAU, 25)],
-            w=0.0010,
-            pal=WHITE_,
-            n=0,
-            metal=0.0,
-        )
+        s.cord(fabric.ellipse(x, 0.0066, 0.0027, 0.0034, 25), 0.0010, WHITE_, n=0, metal=0.0)
         for g in (-1, 0, 1):
             hole(x + g * 0.0030, 0.0128 + 0.0011 * (g == 0), 0.0009, 0.0011)
-        s.cord(
-            ps=[(x + w * 0.5 * math.cos(t), 0.0021 - 0.0016 * math.sin(t)) for t in np.linspace(0, math.pi, 13)],
-            w=0.0013,
-            pal=WHITE_,
-            n=0,
-            metal=0.0,
-        )
+        s.cord(fabric.ellipse(x, 0.0021, w * 0.5, -0.0016, 13, math.pi), 0.0013, WHITE_, n=0, metal=0.0)
     for k in range(m * 2):
         hole((k + 0.5) * w / 2, 0.0186, 0.0008, 0.0012)
     for v1 in (0.0162, 0.0210):
@@ -1300,8 +1084,7 @@ def tex_sash(info: SashInfo, p: str, sheet: type[Panel] = Panel) -> None:
         * (0.75 + 0.25 * wave(s.ys_mm[:, 0], 0.17, 3)[:, None]),
     )
     s.light[:] = np.clip(s.light + twill(s, 0.025, 0.0011), 0, 1)
-    g = 0.0088
-    s.braid(lambda t: (t, -0.0010), lambda t: (t, g), um, seed=info.seed)
+    fabric.braided_trim(s, um, (-0.0010, 0.0088), info.seed)
     s.hline(0.0136, 0.0014, CREAM, 1.0)
     twigs(s, ue + w * 0.04, um, info.end.slope, info.twigs, 0.027 * k, k)
     s.hline(0.0190, 0.0010, CREAM, 1.0, 0, ue * 0.9)
@@ -1309,13 +1092,7 @@ def tex_sash(info: SashInfo, p: str, sheet: type[Panel] = Panel) -> None:
     for u in info.sides:
         sg = 1 if u < um / 2 else -1
         t = np.linspace(0.010, vm, 40)
-        s.cord(
-            ps=np.stack([u + sg * 0.0029 / np.array([sc(q) for q in t]), t], 1),
-            w=0.0015 / sc(0.1),
-            pal=CREAM,
-            pitch=0.0016,
-            n=0,
-        )
+        s.cord(fabric.offset_path(u, sg * 0.0029, sc, t), 0.0015 / sc(0.1), CREAM, pitch=0.0016, n=0)
     s.save(p)
 
 def tex_tail(info: TailInfo, p: str, sheet: type[Panel] = Panel) -> None:
@@ -1345,14 +1122,14 @@ def tex_tail(info: TailInfo, p: str, sheet: type[Panel] = Panel) -> None:
     for x, w, a in ((0.34, 0.09, 0.50), (0.60, 0.12, 0.38), (0.80, 0.05, 0.45)):
         q = (s.xs_mm - ue - ls * x - ls * 0.02 * wave(s.ys_mm[:, 0], 0.5, x)[:, None]) / (ls * w)
         s.light[:] = np.maximum(s.light, a * np.exp(-q * q) * (0.55 + 0.45 * wave(s.ys_mm[:, 0], 0.42, x * 9)[:, None]))
-    s.light[:] = np.clip(s.light + (diaper(s) + twill(s, 0.018)) * (1 - 0.6 * np.clip(s.tone, 0, 1)), 0, 1)
-    s.braid(lambda t: (t, -0.0010), lambda t: (t, 0.0082), um, seed=info.seed + 1)
+    figured_silk(s)
+    fabric.braided_trim(s, um, (-0.0010, 0.0082), info.seed + 1)
     s.hline(0.0165, 0.0030, GOLDW, 1.0)
     s.sew([(0, 0.0122), (um, 0.0122)], "#4A4246")
     for u, sg in ((ue, 1), (um, -1), (0, 1)):
         s.bands(u, sg, sc, [(0.0049, 0.0038, GOLDW, 1.0), (0.0010, 0.0011, ("#0B0808", "#2A2325", "#5A5157"), 0.0)])
         t = np.linspace(0.02, vm, 40)
-        s.sew(np.stack([u + sg * 0.0092 / np.array([sc(q) for q in t]), t], 1), "#4A4246", n=0)
+        s.sew(fabric.offset_path(u, sg * 0.0092, sc, t), "#4A4246", n=0)
     x, y, rs = info.flower
     s.local(x, y, info.end.slope)
     s.sunflower(0, 0, rs, seed=info.seed, tend=False)
@@ -1405,7 +1182,7 @@ def tex_orncloth(p: str) -> None:
         ],
     )
     s.light[:] = np.clip(s.light + twill(s, 0.025, 0.0011), 0, 1)
-    s.braid(lambda t: (t, -0.0010), lambda t: (t, 0.0082), 0.072, seed=5)
+    fabric.braided_trim(s, u, (-0.0010, 0.0082), 5)
     s.hline(0.0130, 0.0013, CREAM, 1.0)
     s.hline(0.0168, 0.0010, CREAM, 1.0)
     for i, x in enumerate((0.012, 0.030, 0.052)):

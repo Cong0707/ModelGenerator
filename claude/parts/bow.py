@@ -8,6 +8,7 @@ import os
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from . import flower
+from common import ribbon_surface as ribbon
 from common import stitch
 from .flower import Part
 from common.stitch import ss
@@ -19,7 +20,6 @@ from common.paths import ROOT
 from common.say import say
 
 import numpy as np
-from scipy.interpolate import CubicSpline
 
 if TYPE_CHECKING:
     from common.rig import Ctx, Faces, Weights
@@ -58,10 +58,7 @@ X: Final[F64] = _columns()
 
 def pleat(x: F64) -> F64:
     """round crests, sharp valleys: 0 in a valley, 1 on a crest"""
-    e = EDGES
-    i = np.clip(np.searchsorted(e, x, side="right") - 1, 0, 4)
-    s = np.clip((x - e[i]) / (e[i + 1] - e[i]), 0, 1)
-    return np.asarray(TOP)[i] * np.sin(np.pi * s) ** 0.72
+    return ribbon.pleats(x, EDGES, TOP, power=0.72)
 
 # ================================================================ cloth
 # half width and length of a loop (laid open), of a tail and of the ivory ribbon
@@ -376,12 +373,7 @@ def materials() -> tuple[bpy.types.Material, bpy.types.Material]:
 
 # ================================================================ shape
 def dense(ps: Sequence[F64] | F64, n: int) -> F64:
-    p = np.array(ps)
-    t = lengths(p)
-    qs: F64 = CubicSpline(t, p, bc_type="natural")(np.linspace(0, float(t[-1]), n * 8))
-    d = lengths(qs)
-    q = np.linspace(0, float(d[-1]), n)
-    return np.stack([np.interp(q, d, qs[:, j]) for j in range(3)], 1)
+    return ribbon.natural_path(ps, n)
 
 def band(ps: F64, nn: F64, v: F64, uo: Spot, ui: Spot, th: float = 0.0011) -> tuple[Part, Ints]:
     """closed ribbon from a grid ps (rows, columns X, 3) of its right side; nn: normals of that side; v: place along
@@ -474,12 +466,8 @@ def loop(
         + nn * (dep * np.sin(2 * np.pi * q) * (0.26 + 0.74 * o) * (1 - 0.58 * flat) + c0 * ss(0.0, 0.45, o))[:, None]
         + UP * (-sag * length * o**1.6)[:, None]
     )
-    t = unit(np.gradient(c, axis=0))
-    angle = (rot * (1 - 0.30 * turn))[:, None]
-    e = unit(np.cross(way, OUT)) * np.cos(angle) + OUT * np.sin(angle)
-    nns = unit(np.cross(e, t))
-    nns *= np.sign((nns[4:12] @ nn).mean())
-    w = w0 + (w1 - w0) * ss(0.0, 0.92, o)
+    frame = ribbon.loop_frame(c, way, OUT, rot * (1 - 0.30 * turn), nn, front=slice(4, 12))
+    w = ribbon.flared_width(o, w0, w1 - w0, open_at=0.92)
     x = X[None, :] * flip
     h = (
         0.0031 * (1 - o[:, None]) ** 0.85 * (pleat(X)[None] - 0.45)
@@ -487,14 +475,9 @@ def loop(
         - 0.0016 * x**2 * o[:, None] ** 2
     )
     # the rim of the opening flares a little
-    p = (
-        c[:, None]
-        + e[:, None] * (X[None, :] * w[:, None])[..., None]
-        + nns[:, None] * h[..., None]
-        + way * (0.0046 * x**2 * o[:, None] ** 3)[..., None]
-    )
+    p = frame.surface(X[None, :] * w[:, None], h, 0.0046 * x**2 * o[:, None] ** 3)
     g = gnorm(p)
-    g *= np.sign((g * nns[:, None]).sum(-1).mean())
+    g *= np.sign((g * frame.normal[:, None]).sum(-1).mean())
     a = lengths(c)
     dk = np.clip(0.85 * (1 - ss(0.02, 0.34, o)), 0, 1)
     part, rim = band(p, g, a / a[-1], BU[0], BU[2])
@@ -522,14 +505,9 @@ def tail(
 ) -> Strand:
     """a hanging end: gathered at the knot, opening into soft flutes, cut to a point and hemmed"""
     fine = dense(qs, 400)
-    d = np.linalg.norm(np.diff(fine, axis=0), axis=1).sum()
     hem = np.array([4.6, 4.0, 3.6, 3.3, 3.0, 1.5, 0.0]) * 1e-3  # metres from the end: the seam of the hem, the fold
-    places: F64 = np.r_[np.linspace(0, 1 - 6.5e-3 / d, n), 1 - hem / d]
-    c = np.stack([np.interp(places, np.linspace(0, 1, 400), fine[:, j]) for j in range(3)], 1)
-    ts = unit(np.gradient(c, axis=0))
-    s = unit(np.cross(ts, OUT))
-    nn = np.cross(s, ts)
-    nn *= np.sign((nn * OUT).sum(1))[:, None]
+    c, places, d = ribbon.hem_rows(fine, n, 6.5e-3, hem)
+    frame = ribbon.hanging_frame(c, OUT)
     t = places[:, None]
     w = np.interp(t[:, 0], [a for a, _ in hw], [b for _, b in hw])
     x = X[None]
@@ -540,14 +518,10 @@ def tail(
     )
     e = (1 - t) * d * 1e3
     h = h + 0.00035 * ss(3.6, 3.0, e) - 0.00018 * np.exp(-(((e - 3.6) / 0.35) ** 2))
-    p = (
-        c[:, None]
-        + s[:, None] * (x * w[:, None])[..., None]
-        + nn[:, None] * h[..., None]
-        + ts[:, None] * ((skew * x + zig * (1 - np.abs(x))) * ss(0.55, 1, t))[..., None]
-    )
+    cut = ribbon.mitre(x, w[:, None], skew, zig)
+    p = frame.surface(cut.across, h, (cut.bias + cut.notch) * ss(0.55, 1, t))
     g = gnorm(p)
-    g *= np.sign((g * nn[:, None]).sum(-1).mean())
+    g *= np.sign((g * frame.normal[:, None]).sum(-1).mean())
     part, rim = band(p, g, t[:, 0], uo, ui)
     r = np.repeat(np.arange(len(c)), len(X))
     r = np.r_[r, r, r[rim]]
@@ -557,58 +531,22 @@ def knot(c: F64, rx: float = 0.0076, ry: float = 0.0094, rn: float = 0.0054, m: 
     """the band round the middle: three folds run round it, its ends turn inwards"""
     ax = unit(BACK * 0.80 + UP * 0.42)
     ay = unit(np.cross(OUT, ax))
-    x = np.array(
-        [
-            -0.80,
-            -0.97,
-            -1.0,
-            -0.94,
-            -0.80,
-            -0.62,
-            -0.46,
-            -0.40,
-            -0.34,
-            -0.18,
-            -0.04,
-            0.10,
-            0.19,
-            0.24,
-            0.29,
-            0.44,
-            0.62,
-            0.80,
-            0.94,
-            1.0,
-            0.97,
-            0.80,
-        ]
-    )
-    r = np.array(
-        [
-            0.30,
-            0.62,
-            0.80,
-            0.92,
-            0.985,
-            1.02,
-            0.985,
-            0.93,
-            0.985,
-            1.03,
-            1.045,
-            1.03,
-            0.985,
-            0.925,
-            0.985,
-            1.025,
-            1.02,
-            0.985,
-            0.92,
-            0.80,
-            0.62,
-            0.30,
-        ]
-    )
+    # The same rolled lip folds under at each end. Between the lips, two
+    # pinches flank a broad crest; only the right shoulder has an extra row.
+    lip = ((0.80, 0.30), (0.97, 0.62), (1.0, 0.80), (0.94, 0.92), (0.80, 0.985), (0.62, 1.02))
+
+    def fold(mid: float, half: float, radius: float, shoulder: float) -> tuple[Spot, Spot, Spot]:
+        # Axial stations lie on the hundredth grid, unlike the radial heights.
+        return (round(mid - half, 2), shoulder), (mid, radius), (round(mid + half, 2), shoulder)
+
+    x, r = np.array([
+        *((-u, v) for u, v in lip),
+        *fold(-0.40, 0.06, 0.93, 0.985),
+        *fold(-0.04, 0.14, 1.045, 1.03),
+        *fold(0.24, 0.05, 0.925, 0.985),
+        (0.44, 1.025),
+        *reversed(lip),
+    ]).T
     th = np.arange(m) * 2 * np.pi / m
     n = len(x)
     vs: list[F64] = []
@@ -651,22 +589,15 @@ def rope(
 ) -> Strand:
     """the cord of the tassel: three strands laid round each other, every one wound with gold thread (uv counts the
     windings)"""
+    from common.sweep import ring_grid, ring_skin
+
     d = lengths(cs)
     n = int(d[-1] / lay * 11)
     s = np.linspace(0, float(d[-1]), n)
     ps = np.stack([np.interp(s, d, cs[:, j]) for j in range(3)], 1)
     f = Fr(ps, OUT)
     a = np.arange(q) * 2 * np.pi / q
-    t = s / wind
-    f0: Faces = []
-    u0: list[Spot] = []
-    for j in range(n - 1):
-        for i in range(q):
-            i1 = (i + 1) % q
-            f0.append((j * q + i, j * q + i1, (j + 1) * q + i1, (j + 1) * q + i))
-            u0 += [(i / q, t[j]), ((i + 1) / q, t[j]), ((i + 1) / q, t[j + 1]), (i / q, t[j + 1])]
-    f0 += [tuple(range(q))[::-1], tuple((n - 1) * q + i for i in range(q))]
-    u0 += [(0.5, 0.5)] * (2 * q)
+    faces, uv = ring_skin(s / wind, q)
     strands: list[Part] = []
     dk: list[F64] = []
     for k in range(ply):
@@ -676,8 +607,8 @@ def rope(
         ts = unit(np.gradient(qs, axis=0))
         b = unit(np.cross(ts, e))
         ms = np.cross(b, ts)
-        w = qs[:, None] + r * (np.cos(a)[None, :, None] * ms[:, None] + np.sin(a)[None, :, None] * b[:, None])
-        strand = flower.outward(w.reshape(-1, 3), f0, np.array(u0))
+        w = ring_grid(qs, ms, b, a, r)
+        strand = flower.outward(w.reshape(-1, 3), faces, uv)
         strands.append(strand)
         dk.append(0.85 * (1 - ss(0.0007, 0.0020, np.linalg.norm(strand[0] - np.repeat(ps, q, 0), axis=1))))
     return Strand(flower.joined(strands), ps, np.tile(np.repeat(np.arange(n), q), ply), np.concatenate(dk))

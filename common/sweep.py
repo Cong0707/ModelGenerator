@@ -87,3 +87,46 @@ def ellipsoid(c: Row, r: Row, nu: int = 24, nv: int = 14) -> tuple[F64, Faces, F
         ),
         closed_u=True,
     )
+
+
+def ring_grid(center: F64, first: F64, second: F64, angles: F64, radius: float | F64) -> F64:
+    """Circular stations in explicit frames. Radius is scalar or an (along, around) field.
+
+    The caller supplies the seam and orientation via the cosine and sine axes. This
+    also supports a single pair of fixed axes for a straight length of wire.
+    """
+    a = np.asarray(angles, float).reshape(1, -1, 1)
+    u = np.broadcast_to(first, center.shape)[:, None]
+    v = np.broadcast_to(second, center.shape)[:, None]
+    radial = np.cos(a) * u + np.sin(a) * v
+    return center[:, None] + radial * np.asarray(radius, float)[..., None]
+
+
+def ring_skin(v: F64, q: int, *, root_disk: tuple[float, float, float] | None = None) -> tuple[Faces, F64]:
+    """Close a stack of q-sided rings. The seam wraps positions, never UVs.
+
+    By default both ends are flat polygons. With root_disk=(u, v, radius), the
+    caller appends two poles (tip, root); the root has an isolated UV disk and
+    the tip ends at V=1, with a separate midpoint U for each triangle.
+    """
+    n = len(v)
+    if n < 2 or q < 3:
+        raise ValueError("a closed sweep needs two rings of at least three sides")
+    ids = np.arange(n * q).reshape(n, q)
+    nxt = np.roll(ids, -1, axis=1)
+    sides = np.stack((ids[:-1], nxt[:-1], nxt[1:], ids[1:]), axis=-1)
+    faces: Faces = [tuple(row) for row in sides.reshape(-1, 4).tolist()]
+    uv = np.stack(np.meshgrid(np.arange(q + 1) / q, v), axis=-1)
+    loops = np.stack((uv[:-1, :-1], uv[:-1, 1:], uv[1:, 1:], uv[1:, :-1]), axis=2).reshape(-1, 2)
+    if root_disk is None:
+        faces.extend((tuple(reversed(range(q))), tuple(range((n - 1) * q, n * q))))
+        return faces, np.vstack((loops, np.full((2 * q, 2), .5)))
+    faces.extend((int(i), int(j), n * q) for i, j in zip(ids[-1], nxt[-1], strict=True))
+    faces.extend((int(j), int(i), n * q + 1) for i, j in zip(ids[0], nxt[0], strict=True))
+    apex = np.stack(((np.arange(q) + .5) / q, np.ones(q)), axis=1)
+    tip = np.stack((uv[-1, :-1], uv[-1, 1:], apex), axis=1)
+    a = np.arange(q) * (2 * np.pi / q)
+    origin = np.broadcast_to(root_disk[:2], (q, 2))
+    rim = origin + root_disk[2] * np.stack((np.cos(a), np.sin(a)), axis=1)
+    cap = np.stack((np.roll(rim, -1, axis=0), rim, origin), axis=1)
+    return faces, np.vstack((loops, tip.reshape(-1, 2), cap.reshape(-1, 2)))

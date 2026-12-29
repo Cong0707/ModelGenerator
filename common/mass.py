@@ -10,6 +10,7 @@ from math import tanh
 import numpy as np
 
 from common import controls, design
+from common.leg_line import femur
 from common.catmull import smoothstep as _ease
 
 
@@ -92,18 +93,14 @@ def _legs(p, trunk, bones, q):
     shin = (z - ankle[2]) / (knee[2] - ankle[2])
     thigh = (z - knee[2]) / (hip[2] - knee[2])
 
-    # 膝下严格沿精修小腿的胫骨轴，膝上才转到股部的前后、左右两条引导线。
-    body = design.section("body")
-    levels, fore, back = np.asarray(design.section("legs_v8")["profile"], float).T
-    tx = np.interp(z, body["leg_cx_z"], body["leg_cx_v"])
-    ty = np.interp(z, body["leg_cy_z"], body["leg_cy_v"])
-    ty += .0005 * np.interp(1000. * z, levels, fore + back)
-    upper = _ease(.12, .44, thigh)
+    # 自然外弓是轴线而非内侧顶点补偿。仅在骨盆中线混合两侧坐标系。
+    tx, ty, radius, _ = femur(z, hip, knee, design.value("body", "femoral"))
+    upper = _ease(-.04, .08, thigh)
     cx = _mix(_mix(ankle[0], knee[0], shin), tx, upper)
     cy = _mix(_mix(ankle[1], knee[1], shin), ty, upper)
-    # 在两腿之间连续交换参考轴，固定中线，保留内侧的裤缝间距。
-    side = 2. * _ease(-.61 * cx, .61 * cx, x) - 1.
-    lateral, depth = x - side * cx, y - cy
+    seam = .0035 + .032*_ease(.65, .91, thigh)
+    side = 2.*_ease(-seam, seam, x) - 1.
+    lateral, depth = x - side*cx, y - cy
 
     # 肌腹峰区用恒定倍率，不再用另一个钟形叠出次峰。胫前只略随动。
     heel = _ease(.14, .58, shin)
@@ -114,12 +111,14 @@ def _legs(p, trunk, bones, q):
     sx = _mix(sx * heel, joint, patella)
     sy = _mix(sy * heel, joint, patella)
 
-    # 大腿前弧略早于后侧展开，髋宽带动近端股骨而非等量平移至膝踝。
-    front = _ease(.017, -.040, depth)
-    sx = _mix(sx, .240 * q.thigh, _ease(.00, .55, thigh))
-    sy = _mix(sy, (.179 + .068 * front) * q.thigh, _ease(.00, .62 - .13 * front, thigh))
-    dx = sx * _reach(lateral, .089) + .203 * q.hip * cx * side * _ease(.0, .97, thigh)
-    dy = sy * _reach(depth, .092)
+    # 股部围度以整圈的同一比例生长。髋宽和肌腹围度共同移动骨轴，
+    # 肌腹增长量的大部分转为轴距，给两层衣料保留活动余量。
+    belly = _ease(-.025, .52, thigh)
+    gain = .198*q.thigh
+    offset = (.137*q.hip*cx*_ease(.0, .96, thigh)
+              + radius*belly*(.62*gain + .38*abs(gain)))
+    dx = _mix(sx*_reach(lateral, .089), gain*lateral, belly) + side*offset
+    dy = _mix(sy*_reach(depth, .092), gain*depth, belly)
     leg = np.column_stack((dx, dy, np.zeros_like(z)))
 
     # 远离双腿的垂片沿臀部下垂，不把膝盖形状印到外层。
@@ -128,11 +127,9 @@ def _legs(p, trunk, bones, q):
                             .155 * q.bulk * _reach(y - hip[1], .120), np.zeros_like(z)))
     leg = _mix(leg, fall * _ease(-.65, .84, thigh)[:, None], free[:, None])
 
-    # 侧面用长弧衔接。后方从内向外略升，饱满时下缘较明确，平直时放长。
-    crease = hip[2] - .110 + .015 * _ease(.0, .122, np.abs(x))
-    span = .101 - .009 * q.seat
-    saddle = _ease(crease - span, crease + span, z)
-    join = _mix(_ease(.54, .96, thigh), saddle, _ease(.009, .062, depth))
+    # 整个近圆段先接至髋桥，再按分支高度平顺交给腰髋。
+    rump = _ease(.012, .068, depth)
+    join = _ease(.66-.024*rump, .955-.047*rump, thigh)
     return _mix(leg, trunk, join[:, None])
 
 

@@ -6,6 +6,7 @@ An optional UTF-8 JSON file maps names to {"box": [x0,y0,x1,y1]},
 Boxes are half-open. Polygon vertices are pixel indices, edges inclusive,
 multiple rings form a union. A top-level {"zones": {...}} wrapper is allowed.
 Inputs must already be registered. No fitting, masking or resizing by default.
+Use --swatches N instead of --render for a standalone foreground palette.
 """
 from __future__ import annotations
 
@@ -505,10 +506,102 @@ def run_diff(ref_path: Path, ren_path: Path, out_dir: Path, mode: str = "face", 
     return result
 
 
+def _pigments(samples, count):
+    """Deterministic weighted clustering of occupied sRGB cells, not the white composite."""
+    if not len(samples):
+        return []
+    # Fold repeated pixels into a 5-bit index, but compute the means from all eight bits.
+    r, g, b = (samples.astype(np.int32) >> 3).T
+    code = (r << 10) | (g << 5) | b
+    mass = np.bincount(code)
+    present = mass > 0
+    weights = mass[present]
+    colors = np.column_stack([np.bincount(code, channel)[present] for channel in samples.T]) / weights[:, None]
+    size = min(count, len(colors))
+    # Start from the dominant colour. Add distinct well-supported highlights and shadows.
+    centres = [colors[weights.argmax()]]
+    distance = np.full(len(colors), np.inf)
+    for _ in range(1, size):
+        distance = np.minimum(distance, ((colors-centres[-1])**2).sum(1))
+        centres.append(colors[np.argmax(weights*distance)])
+    centres = np.array(centres)
+    previous = None
+    for _ in range(24):
+        assignments = np.argmin(((colors[:, None]-centres)**2).sum(2), axis=1)
+        if previous is not None and np.array_equal(assignments, previous):
+            break
+        previous = assignments
+        for i in range(size):
+            take = assignments == i
+            if take.any():
+                centres[i] = np.average(colors[take], axis=0, weights=weights[take])
+
+    def hex8(point):
+        return "#" + "".join(f"{round(float(v)):02X}" for v in point)
+
+    result = []
+    for i in range(size):
+        take = assignments == i
+        if not take.any():
+            continue
+        group, pixels = colors[take], weights[take]
+        order = np.argsort(group @ [.2126, .7152, .0722])
+        total = int(pixels.sum())
+        # These are apparent image tones and can include different materials.
+        a, b = np.searchsorted(pixels[order].cumsum(), (.12*total, .88*total))
+        result.append(dict(shadow=hex8(group[order[a]]), base=hex8(centres[i]),
+                           light=hex8(group[order[b]]), pixels=total, share=total/len(samples)))
+    return sorted(result, key=lambda x: -x["pixels"])
+
+
+def swatches(ref_path, out, count, *, crop=None, zones=None, alpha_min=128, border_tolerance=12):
+    """A single drawing can seed a palette; no dummy comparison render is needed."""
+    if not 1 <= count <= 16 or not 1 <= alpha_min <= 255 or not 0 <= border_tolerance <= 255:
+        raise ValueError("颜色数应为 1..16，alpha-min 为 1..255，border-tolerance 为 0..255")
+    with Image.open(ref_path) as image:
+        bounds = [0, 0, *image.size]
+        crop = _box(crop, bounds) if crop is not None else bounds
+        alpha = "A" in image.getbands() or "transparency" in image.info
+        rgba = np.asarray(image.crop(crop).convert("RGBA"))
+    fg, info = _silhouette(rgba, alpha, crop, alpha_min, border_tolerance)
+    areas = _manual_zones(zones, crop) or [{"zone": "选区", "box": crop}]
+    lines = ["# 参考图前景色卡", "", f"取样框 {crop}，前景：{info['confidence']}。",
+             "明暗为同组像素的亮度 12% / 88% 分位色，中色为加权均色。色卡描述成片，不是线性材质反照率。",
+             "建议用裁框或单独分区避开遮挡、高光与相邻衣料；分区可重叠，比例仅在各自前景内有效。", ""]
+    records = []
+    for area in areas:
+        colors = []
+        if area["box"] is not None:
+            left, top, right, bottom = area["box"]
+            rect = np.s_[top-crop[1]:bottom-crop[1], left-crop[0]:right-crop[0]]
+            allowed = fg[rect].copy()
+            mask = _roi(area)
+            if mask is not None:
+                allowed &= mask
+            colors = _pigments(rgba[rect][allowed, :3], count)
+        records.append(dict(area, swatches=colors))
+        lines.extend(["## " + area["zone"], ""])
+        if not colors:
+            lines.extend(["未测得可见前景。", ""])
+            continue
+        lines.extend(["|阴影|主色|受光|前景像素|占比|", "|---|---|---|---:|---:|"])
+        for row in colors:
+            lines.append("|`{shadow}`|`{base}`|`{light}`|{pixels}|{share:.2%}|".format(**row))
+        lines.append("")
+    target = Path(out) / "swatches.md"
+    if target.resolve() in {Path(p).resolve() for p in (ref_path, zones) if p is not None}:
+        raise ValueError("色卡输出不能覆盖输入")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("\n".join(lines), encoding="utf-8")
+    return records
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--ref", type=Path, required=True, help="原画（可为整张多视图）")
-    ap.add_argument("--render", type=Path, required=True, help="已配准的整图或对应裁区")
+    task = ap.add_mutually_exclusive_group(required=True)
+    task.add_argument("--render", type=Path, help="已配准的整图或对应裁区")
+    task.add_argument("--swatches", type=int, metavar="N", help="仅取色，每个可见区最多 N 组，1 至 16")
     ap.add_argument("--out", type=Path, required=True, help="每组对比使用独立目录")
     ap.add_argument("--mode", choices=["face", "body"], default="face")
     ap.add_argument("--zones", type=Path, help="可选手工区域 JSON；与自动区域共存")
@@ -518,6 +611,14 @@ def main() -> int:
     ap.add_argument("--border-tolerance", type=int, default=12, help="无 Alpha 时边缘背景容差，默认 12")
     args = ap.parse_args()
     try:
+        if args.swatches is not None:
+            if args.resize_render:
+                raise ValueError("单图取色不使用渲染重采样")
+            cards = swatches(args.ref, args.out, args.swatches, crop=args.crop, zones=args.zones,
+                             alpha_min=args.alpha_min, border_tolerance=args.border_tolerance)
+            print(json.dumps({"status": "ok", "areas": len(cards), "palette": "swatches.md",
+                              "groups": sum(len(r["swatches"]) for r in cards)}))
+            return 0
         result = run_diff(args.ref, args.render, args.out, args.mode, zones=args.zones, crop=args.crop,
                           resize_render=args.resize_render, alpha_min=args.alpha_min,
                           border_tolerance=args.border_tolerance)

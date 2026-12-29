@@ -2,42 +2,17 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
 import math
-from typing import Final, Literal, NamedTuple, Protocol, final, override
+from typing import Literal, NamedTuple, final, override
 
-from common import stitch
+from common import pleating, stitch
+from common.cloth_panels import Patch, unit
+from common.flat_pattern import Cloth, Field, lerp
+from common.kinds import F64, Ints
 from common.stitch import GOLD, SILK, Thread, Way, ss
 from . import skirt_paint
-from common.kinds import F64, Bools, Ints
 
 import numpy as np
-
-# a value for every place (u, v) of a sheet: u metres along its hem, v metres up from it
-type Field = Callable[[F64, F64], F64]
-
-RIM: Final[float] = 0.0011  # half the thickness of a turned hem: the outermost row lies that far above the cloth's end
-
-class Drapery(Protocol):
-    """What a net asks of its cloth (skirt.Cloth): number of keys, key coordinate and place u of the columns, length
-    from the hem to the top at u, points with angle and height at (u, v)."""
-
-    nk: int
-    q: F64
-    hem_arc: F64
-
-    def height(self, u: float) -> float: ...
-    def place(self, u: F64, v: F64) -> tuple[F64, F64, F64]: ...
-
-def lerp(a: float | F64, b: float | F64, t: F64) -> F64:
-    return a + (b - a) * t
-
-def unit(v: F64) -> F64:
-    return v / (np.linalg.norm(v, axis=-1, keepdims=True) + 1e-12)
-
-def normals(ps: F64, ring: bool = False) -> F64:
-    a: F64 = (np.roll(ps, -1, 0) - np.roll(ps, 1, 0)) if ring else np.gradient(ps, axis=0)
-    return unit(np.cross(np.gradient(ps, axis=1), a))
 
 # ---------------------------------------------------------------- profiles of what is sewn on
 def cord(x: F64, x0: float, w: float, h: float) -> F64:
@@ -56,267 +31,6 @@ def tape_rows(a: float, b: float, s: float = 0.0004, by: float = 0.0009) -> list
     """rows for a band; beside each of its two steps runs one more row at the distance `by`: it keeps the step crisp"""
     k = [a - s - by, a - s, a + s, a + s + by] if a > 0.001 else [(a + b) / 2]
     return [*k, b - s - by, b - s, b + s, b + s + by]
-
-# ---------------------------------------------------------------- where the net runs
-class Border(NamedTuple):
-    """An edge of a sheet with the columns that keep their true distance from it: its place u, the direction into the
-    cloth, width of the cloth at a height per metre of hem, distances of the columns."""
-
-    at: float
-    into: int
-    scale: Callable[[F64], F64]
-    off: Sequence[float]
-
-def columns(
-    c: Drapery, h0: float = 0.010, a0: float = 16.0, vs: Sequence[float] = (0.02, 0.16, 0.36), seg: int = 24
-) -> F64:
-    """places u of the columns: close together where the cloth bends (a0 = degrees between two columns), h0 metres apart
-    where it lies calm; the change between the two is gradual"""
-    q = np.concatenate([*(np.linspace(i, i + 1, seg, endpoint=False) for i in range(c.nk - 1)), [c.nk - 1]])
-    u = np.interp(q, c.q, c.hem_arc)
-    u = np.unique(np.round(u, 7))
-    m = np.zeros(len(u) - 1)
-    for v in vs:
-        d = np.diff(c.place(u, np.full(len(u), v))[0], axis=0)
-        t = unit(d)
-        a = np.degrees(np.arccos(np.clip((t[1:] * t[:-1]).sum(1), -1, 1)))
-        a = np.concatenate([a[:1], (a[1:] + a[:-1]) / 2, a[-1:]])
-        m = np.maximum(m, np.hypot(np.linalg.norm(d, axis=1) / h0, a / a0))
-    step = np.diff(u)
-    r = m / step
-    mid = u[:-1] + step / 2
-    g = np.exp(-0.5 * (mid[:, None] - mid[None]) ** 2 / 0.004**2) * step
-    r = (g * r[None]).sum(1) / g.sum(1)
-    count = np.concatenate([np.zeros(1), np.cumsum(r * step)])
-    n = math.ceil(count[-1])
-    return np.interp(np.linspace(0, float(count[-1]), n + 1), count, u)
-
-def layout(
-    c: Drapery, us: F64, low: Sequence[float], up: int, edges: Sequence[Border], pack: float = 1.0, reach: float = 0.085
-) -> tuple[F64, F64]:
-    """-> u, v (columns x rows, rows run down). low: distances of the lowest rows from the hem (rising), up: number of
-    rows above them. edges: at most one at the left and one at the right"""
-    left: Border | None = None
-    right: Border | None = None
-    for e in edges:
-        x = (us - e.at) * e.into
-        us = us[(x > e.off[-1] + 0.35 * (e.off[-1] - e.off[-2]) + 0.002)]
-        if e.into > 0:
-            left = e
-        else:
-            right = e
-    cols: list[tuple[Border | None, float]] = [(left, o) for o in left.off] if left else []
-    cols += [(None, float(u)) for u in us]
-    cols += [(right, o) for o in right.off[::-1]] if right else []
-    s = np.linspace(0, 1, up + 1)[1:] ** pack
-    nc, nr = len(cols), len(low) + up
-    u_all, v_all = np.zeros((nc, nr)), np.zeros((nc, nr))
-    for i, (follows, o) in enumerate(cols):
-        u0 = o if follows is None else follows.at + follows.into * o
-        v: F64 = np.concatenate([low, lerp(low[-1], c.height(u0), s)])[::-1]
-
-        def wide(e: Border, v: F64 = v) -> F64:
-            """width of the trims in the coordinate u; where the sheet is gathered tightly (hidden) it is limited"""
-            return np.minimum(1 / e.scale(v), 0.9 * reach / e.off[-1])
-
-        u = np.full(nr, u0)
-        if follows:
-            u = follows.at + follows.into * o * wide(follows)
-        else:  # the free columns beside an edge give way to those that follow it
-            for e in (left, right):
-                if e and (x := (u0 - e.at) * e.into) < reach:
-                    om = e.off[-1]
-                    w = om * wide(e)
-                    u = e.at + e.into * (w + (x - om) * (reach - w) / (reach - om))
-        u_all[i], v_all[i] = np.clip(u, 0, c.hem_arc[-1]), v
-    return u_all, v_all
-
-def strips(
-    c: Drapery, us: F64, low: Sequence[float], up: int, lines: Sequence[Border], pack: float = 1.0
-) -> tuple[F64, F64]:
-    """the same for a narrow hanging end: lines from left to right, side edges or a folded edge with the columns that
-    follow it on one side; the free columns share what lies between them at every height"""
-    s = np.linspace(0, 1, up + 1)[1:] ** pack
-    top = min(c.height(float(u)) for u in (us[0], us.mean(), us[-1]))
-    v: F64 = np.concatenate([low, lerp(low[-1], top, s)])[::-1]
-    bundles: list[F64] = []  # every line with its columns, in rising order
-    for e in lines:
-        w = np.minimum(1 / e.scale(v), 2.2)
-        k = e.at + e.into * np.asarray(e.off, float)[:, None] * w[None]
-        bundles.append(k if e.into > 0 else k[::-1])
-    cols = [bundles[0]]
-    for a, b in pairwise(bundles):
-        f = us[(us > a[-1, -1] + 0.0015) & (us < b[0, -1] - 0.0015)]
-        g: F64 = (f - a[-1, -1]) / (b[0, -1] - a[-1, -1])
-        cols += [a[-1][None] + g[:, None] * (b[0] - a[-1])[None], b]
-    u_all = np.clip(np.concatenate(cols), 0, c.hem_arc[-1])
-    v_all = np.tile(v, (len(u_all), 1))
-    # the length differs from column to column: the upper rows share it
-    h = np.array([c.height(float(u)) for u in u_all[:, -1]])
-    v_all[:, :up] = low[-1] + (v_all[:, :up] - low[-1]) * ((h - low[-1]) / (v[0] - low[-1]))[:, None]
-    return u_all, v_all
-
-# ---------------------------------------------------------------- closing the borders
-@final
-@dataclass(slots=True)
-class Net:
-    """A sheet with a round turned border: points, quads, material of every quad (0 cloth, 1 lining); for every point
-    its place on the cloth and the column and row it belongs to."""
-
-    points: F64
-    faces: Ints
-    mat: Ints
-    u: F64
-    v: F64
-    col: Ints
-    row: Ints
-
-def _lined(v: F64, face: float | F64, left: int, right: int, hem: bool, ring: bool) -> Bools:
-    """which cells (columns x rows) have a lining, see close()"""
-    nc, nr = len(v), len(v[0])
-    n1 = nc if ring else nc - 1
-    out = np.zeros((n1, nr - 1), bool)
-    height = np.broadcast_to(np.asarray(face, float), (nc,))
-    for i in range(n1):
-        j = (i + 1) % nc
-        k = max(height[i], height[j])
-        out[i] = np.maximum(v[i], v[j])[:-1] <= k
-        if hem and k > 0:
-            out[i, -1] = True
-        if not ring and (i < left or i >= n1 - right):
-            out[i] = True
-    return out
-
-def _walks(
-    nc: int, nr: int, left: int, right: int, hem: bool, ring: bool, ends: bool
-) -> list[tuple[list[tuple[int, int]], bool]]:
-    """the border as walks over (column, row) and whether they close: down the left side, along the hem, up the right
-    side"""
-    foot = [(i, nr - 1) for i in range(nc)]
-    if ring:
-        top = [(i, 0) for i in range(nc)][::-1]
-        return [(foot, True), (top, True)] if ends else [(foot, True)]
-    side = nr - (1 if hem else 0)
-    w = [(0, j) for j in range(side)] if left else []
-    w += foot if hem else []
-    w += [(nc - 1, j) for j in range(side)][::-1] if right else []
-    if ends:
-        w += [(i, 0) for i in range(1, nc - 1)][::-1]
-    return [(w, ends)]
-
-def close(
-    ps: F64,
-    base: F64,
-    ns: F64,
-    u: F64,
-    v: F64,
-    th: float | F64,
-    face: float | F64,
-    left: int = 1,
-    right: int = 1,
-    hem: bool = True,
-    ring: bool = False,
-    ends: bool = False,
-) -> Net:
-    """sheet with a round turned border. ps outer surface (columns x rows), base the cloth under what is raised on it,
-    ns its normals; th = thickness; face = how many metres up from the hem the inner side is lined, per column;
-    left/right: lined that many columns deep (0 = open edge). The lining runs out on the back of the cloth. ring: the
-    last column joins the first; ends: the top is closed as well"""
-    nc, nr = len(ps), len(ps[0])
-    n1 = nc if ring else nc - 1
-    out = np.arange(nc * nr).reshape(nc, nr)
-    lined = _lined(v, face, left, right, hem, ring)
-    use = np.zeros((nc, nr), bool)
-    free = np.zeros((nc, nr), bool)  # touches a place without lining
-    for i in range(n1):
-        for a in (i, (i + 1) % nc):
-            for b in (0, 1):
-                use[a, b : nr - 1 + b] |= lined[i]
-                free[a, b : nr - 1 + b] |= ~lined[i]
-    border = np.zeros((nc, nr), bool)
-    if hem:
-        border[:, -1] = True
-    if not ring and left:
-        border[0] = True
-    if not ring and right:
-        border[-1] = True
-    if ends:
-        border[:, 0] = True
-    thick = np.broadcast_to(np.asarray(th, float), (nc, nr)).copy()
-    thick[free & ~border] = 0.0003
-    inside: F64 = base - ns * thick[..., None]
-    inn = np.full((nc, nr), -1)
-    inn[use] = nc * nr + np.arange(use.sum())
-    cc, rr = np.meshgrid(np.arange(nc), np.arange(nr), indexing="ij")
-    points: list[F64] = [ps.reshape(-1, 3), inside[use]]
-    col: list[Ints] = [cc.ravel(), cc[use]]
-    row: list[Ints] = [rr.ravel(), rr[use]]
-    us: list[F64] = [u.ravel(), u[use]]
-    vs: list[F64] = [v.ravel(), v[use]]
-    faces: list[tuple[int, int, int, int]] = []
-    mat: list[int] = []
-    for i in range(n1):
-        a, b = i, (i + 1) % nc
-        for j in range(nr - 1):
-            faces.append((out[a, j], out[a, j + 1], out[b, j + 1], out[b, j]))
-            mat.append(0)
-            if lined[i, j]:
-                faces.append((inn[a, j], inn[b, j], inn[b, j + 1], inn[a, j + 1]))
-                mat.append(1)
-    n = nc * nr + int(use.sum())
-    for walk, loop in _walks(nc, nr, left, right, hem, ring, ends):
-        way = np.array(walk)
-        a, b = way[:, 0], way[:, 1]
-        m = len(way)
-        po: F64 = ps[a, b]
-        pi: F64 = inside[a, b]
-        ce, r = (po + pi) / 2, np.linalg.norm(po - pi, axis=1, keepdims=True) / 2
-        nn = unit(po - pi)
-        d = np.zeros((m, 3))  # out of the cloth
-        du, dv = np.zeros(m), np.zeros(m)
-        if hem or ring:
-            k = b == nr - 1
-            d[k] += unit(ps[a[k], nr - 1] - ps[a[k], nr - 2])
-            dv[k] = -1
-        if ends:
-            k = b == 0
-            d[k] += unit(ps[a[k], 0] - ps[a[k], 1])
-            dv[k] = 1
-        if not ring and left:
-            k = a == 0
-            d[k] += unit(ps[0, b[k]] - ps[1, b[k]])
-            du[k] = -1
-        if not ring and right:
-            k = a == nc - 1
-            d[k] += unit(ps[-1, b[k]] - ps[-2, b[k]])
-            du[k] = 1
-        d = unit(d - nn * (d * nn).sum(1, keepdims=True))
-        rows: list[Ints] = [out[a, b]]
-        for degrees in (45, 90, 135):
-            g = math.radians(degrees)
-            points.append(ce + (nn * math.cos(g) + d * math.sin(g)) * r)
-            rows.append(n + np.arange(m))
-            n += m
-            col.append(a)
-            row.append(b)
-            q = 0.8 * RIM * math.sin(g)
-            us.append(np.clip(u[a, b] + du * q, 0, None))
-            vs.append(np.maximum(v[a, b] + dv * q, 0))
-        rows.append(inn[a, b])
-        for i in range(m if loop else m - 1):
-            j = (i + 1) % m
-            for x, y in pairwise(rows):
-                faces.append((x[i], y[i], y[j], x[j]))
-                mat.append(0)
-    return Net(
-        points=np.concatenate(points),
-        faces=np.array(faces),
-        mat=np.array(mat),
-        u=np.concatenate(us),
-        v=np.concatenate(vs),
-        col=np.concatenate(col),
-        row=np.concatenate(row),
-    )
 
 # ---------------------------------------------------------------- embroidery
 # what a stitch belongs to; None: to no motif
@@ -487,35 +201,6 @@ class Applique(NamedTuple):
     idx: Ints
     shares: F64
 
-@final
-class Patch:
-    """the finished net as a surface: points, normals and the four net points (with their shares) at any (u, v), so that
-    what is sewn on lies exactly on the polygons and moves with them"""
-
-    def __init__(self, ps: F64, ns: F64, u: F64, v: F64) -> None:
-        self.points: F64 = ps
-        self.normals: F64 = ns
-        self.u: F64 = u
-        self.v: F64 = v
-
-    def at(self, u: F64, v: F64) -> tuple[F64, F64, Ints, F64]:
-        nc, nr = len(self.u), len(self.u[0])
-        idx, shares = np.zeros((len(u), 4), int), np.zeros((len(u), 4))
-        for k, (x, y) in enumerate(zip(u, v)):
-            i, j = 0, nr - 2
-            for _ in range(3):
-                i = int(np.clip(np.searchsorted(self.u[:, j], float(x)) - 1, 0, nc - 2))
-                j = int(np.clip(nr - 1 - np.searchsorted(self.v[i, ::-1], float(y)), 0, nr - 2))
-            f = np.clip((x - self.u[i, j]) / max(self.u[i + 1, j] - self.u[i, j], 1e-9), 0, 1)
-            g = np.clip((self.v[i, j] - y) / max(self.v[i, j] - self.v[i, j + 1], 1e-9), 0, 1)
-            idx[k] = i * nr + j, (i + 1) * nr + j, i * nr + j + 1, (i + 1) * nr + j + 1
-            shares[k] = (1 - f) * (1 - g), f * (1 - g), (1 - f) * g, f * g
-
-        def mean(of: F64) -> F64:
-            return (of.reshape(-1, 3)[idx] * shares[..., None]).sum(1)
-
-        return mean(self.points), unit(mean(self.normals)), idx, shares
-
 def leaf_points(leaf: Leaf, nt: int, na: int = 5) -> tuple[F64, F64]:
     """padded leaf: outline as the painter's satin stitch, two bellies beside a vein. -> (nt x na) places on the cloth
     and heights as share of the padding"""
@@ -532,7 +217,7 @@ def leaf_points(leaf: Leaf, nt: int, na: int = 5) -> tuple[F64, F64]:
     at = np.stack([leaf.x + xs * d[0] + ys * n[0], leaf.y + xs * d[1] + ys * n[1]], -1)
     return leaf.origin + at @ leaf.axes.T, h
 
-def open_cloth(c: Drapery, at: float | None = None) -> Field:
+def open_cloth(c: Cloth, at: float | None = None) -> Field:
     """function (u, v): metres to the next edge where the cloth c turns back (a pleat, a rolled or folded edge), below 0
     where it runs back behind that edge. A soft wave has no edge. at = a place u that lies open; without it that is the
     direction in which most of the cloth runs"""
@@ -622,12 +307,8 @@ class _Needle:
         a, b = len(ps), len(ps[0])
         self.places.append(ps.reshape(-1, 2))
         self.heights.append(lerp(-0.0005, h, k).ravel())
-        i, j = np.meshgrid(np.arange(a - 1), np.arange(b if wrap else b - 1), indexing="ij")
-
-        def q(i: Ints, j: Ints) -> Ints:
-            return self.n + i * b + j % b
-
-        self.faces.append(np.stack([q(i, j), q(i + 1, j), q(i + 1, j + 1), q(i, j + 1)], -1).reshape(-1, 4))
+        ids = self.n + np.arange(a * b).reshape(a, b)
+        self.faces.append(pleating.panel_quads(ids, ring=wrap).reshape(-1, 4))
         self.n += a * b
 
     def leaf(self, e: Leaf, high: float) -> None:

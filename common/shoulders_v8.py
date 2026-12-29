@@ -53,17 +53,11 @@ if NATIVE:
         xo, zo, xi, zi, yc, ry = PchipInterpolator(rails[:, 0], rails[:, 1:])(np.arange(48)).T
         centres = np.column_stack(((xo + xi)*.5, yc, (zo + zi)*.5))
         radii = np.column_stack(((xo - xi)*.5, np.zeros(48), (zo - zi)*.5))
-        # Keep the original six closing rows nested in the elbow.
-        t = np.arange(1, 7) / 6.
-        tip = value("body", "elbow_tip") * 1000.
-        overlap = value("body", "elbow_overlap") * 1000.
-        r = tip + (_ARM[-1][3] - tip)*np.sqrt(1. - t*t)
-        centres = np.vstack((centres, elbow + overlap*t[:, None]*unit))
-        radii = np.vstack((radii, r[:, None]*out))
+        # The last open course is shared with the forearm at bind time.
         theta = np.arange(36)*(np.pi/18.)
         rings = centres[:, None] + np.cos(theta)[None, :, None]*radii[:, None]
-        rings[:, :, 1] += np.r_[ry, r][:, None]*np.sin(theta)
-        return np.vstack((rings.reshape(-1, 3), centres[0], centres[-1]))
+        rings[:, :, 1] += ry[:, None]*np.sin(theta)
+        return np.vstack((rings.reshape(-1, 3), centres[0]))
 
 
     def _frame(axis: F64) -> F64:
@@ -136,4 +130,7 @@ if NATIVE:
             counts[name] = remap_mm(parts[name], _yoke, tolerance=1e-5)
         counts.update(_arm(ctx, parts, bones, "L", 1.))
         counts.update(_arm(ctx, parts, bones, "R", -1.))
+        if finish := value("shoulders_v8", "finish", None):
+            from common.complexion import shade_limbs
+            shade_limbs(ctx, parts, _NAMES, finish)
         return {"parts": counts, "vertices": sum(counts.values()), "shoulder_mm": _PIVOT.tolist()}

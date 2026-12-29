@@ -7,17 +7,9 @@ from common import catmull, controls, design
 
 
 def _anchors():
-    """眼轴、眼裂半宽和口缝高度。贴绘表只有纵向基准用米。"""
-    if design.volumetric():
-        eye = design.section("face_v8")
-        return eye["eye_x"], eye["eye_z"], eye["eye_half"], eye["mouth_z"]
-
-    paint = design.section("facedraw")
-    x, z, dy, scale = paint["placement"]
-    rim = paint["contours"]["margin"][0]
-    half = .5 * (rim[-1][0] - rim[0][0]) * scale * paint["shaping"][3]
-    mouth = z + (paint["mouth_y"] + paint["feature_dy"]) / 1000.
-    return x / 1000., z + dy / 1000., half / 1000., mouth
+    """从实体眼口取眼轴、眼裂半宽和口缝高度，单位均为米。"""
+    eye = design.section("face_v8")
+    return eye["eye_x"], eye["eye_z"], eye["eye_half"], eye["mouth_z"]
 
 
 def _jaw_landmarks(head):
@@ -124,10 +116,9 @@ def _orbits(out, rest, params, cx, cz, half, between, rim, *, hair):
     lift *= between
     out[:, 0] += side * across
     out[:, 2] += lift
-    if design.volumetric():
-        # 沿光学承托面的倾角移动，保持相同投影处的层距、虹膜凹度和闭眼埋深。
-        _, _, slope_x, slope_z, _ = design.section("face_v8")["orbit"]
-        out[:, 1] += slope_x * across + slope_z * lift
+    # 沿光学承托面的倾角移动，保持相同投影处的层距、虹膜凹度和闭眼埋深。
+    _, _, slope_x, slope_z, _ = design.section("face_v8")["orbit"]
+    out[:, 1] += slope_x * across + slope_z * lift
 
 
 def _midface(out, rest, ratio, cx, eye, mouth, head, between):

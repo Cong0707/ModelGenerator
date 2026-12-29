@@ -8,12 +8,12 @@ if NATIVE:
     The two silhouettes are designed independently. +X is .L (screen right).
     """
 
+    from dataclasses import replace
     import math
 
-    from common import hairlock, hairlook
+    from common import groom, hairlock, hairlook
 
     import numpy as np
-    from scipy.interpolate import PchipInterpolator
 
 
     def _length_dye(mat, warmth, *, deep, tip, from_t, to_t, reach, rise, top, strength=0.88):
@@ -92,85 +92,17 @@ if NATIVE:
         return hairlock.unit(facing)
 
 
-    # Soft locks peel off over the same nape as the long sheets. A fork inherits
-    # its parent chain instead of pinning a second root somewhere in mid-air.
-    _FRONT_SWING = hairlock.Swing(stiff=0.095, damp=0.075, grav=0.60, wind=0.66, radius=0.014)
-    _BACK_SWING = hairlock.Swing(stiff=0.065, damp=0.055, grav=0.51, wind=1.08, radius=0.018)
+    # The side and back families have separate dynamics but share the release
+    # interval and transfer only their chain contribution to the body.
     _RELEASE = (1.365, 1.551)
-
-
-    class _Groom:
-        def __init__(self, ctx):
-            self.builder = hairlock.Build(ctx)
-
-        def _chain(self, name, p, nodes):
-            # All roots stay inside the hair mass. Spend the moving links below
-            # the head hold, not at the parting; reserve extra samples for turns.
-            front = name.startswith("hair_s")
-            path = hairlock.dense(p)
-            root = np.flatnonzero(path[:, 2] < _RELEASE[1])[0]
-            self.builder.chain(name, p, nodes, _FRONT_SWING if front else _BACK_SWING,
-                               "hair_s" if front else "hair_b", t0=root / (len(path) - 1), dens=0.045)
-
-        def _drape(self, lock, chain):
-            """Keep the head release and redirect only part of this lock's chain share."""
-            bag = self.builder.bags[lock.bag]
-            _, m = lock.rows()
-            z = np.r_[np.repeat(lock.line[:-1, 2], m), lock.line[-1, 2]]
-            base = bag.size - len(z)
-            # The head share was assigned by Style.rigid. Keep a little chest
-            # and hip support as in the rest groom, never wipe another lock or
-            # a mask. This also handles branches which have no head group at all.
-            support = 0.24 if chain.startswith("hair_s") else 0.14
-            tether = np.zeros(len(z))
-            for bone, chunks in bag.weights.items():
-                if not bone.startswith(chain + "."):
-                    continue
-                ids, share = chunks[-1]
-                if ids[0] >= base:
-                    tether[ids - base] += support * share
-                    chunks[-1] = (ids, (1 - support) * share)
-            upper = hairlock.ss(0.980, 1.265, z)
-            for bone, share in (("chest", upper), ("hips", 1.0 - upper)):
-                w = tether * share
-                ids = np.flatnonzero(w > 0.0)
-                if len(ids):
-                    bag.weights.setdefault(bone, []).append((base + ids, w[ids]))
-
-        def lock(self, bag, side, rows, *, sec="both", h=0.46, n=80, roll=0.0,
-                 face=_front, tone=0.0, drape=None, nodes=0, span=None, arch=0.0,
-                 wob=0.0, melt=None, under=0.20, line=1.0, hold=1.0):
-            q = np.asarray(rows, float) / 1000.0
-            p = q[:, :3].copy()
-            p[:, 0] *= side
-            if nodes:
-                self._chain(drape, p, nodes)
-            distance = hairlock.way(p)
-            # Smooth both edges. A linear width ramp leaves a crease at each
-            # widening, even if the centreline is perfectly continuous.
-            width = PchipInterpolator(distance / distance[-1], q[:, 3])
-            t = np.linspace(0.0, 1.0, n)
-            widths = list(zip(t, width(t)))
-            twist = side * roll if isinstance(roll, (float, int)) else [(u, side * a) for u, a in roll]
-            style = hairlock.Style(
-                facing=face, twist=twist, k=arch, bend=0.105, tone=tone, under=under,
-                chains=drape, rigid=_RELEASE if drape else None, steady=bool(drape), span=span,
-                wob=wob, melt=melt, line=line, hold=hold,
-            )
-            lock = self.builder.lock(bag, p, widths, h=h, sec=sec, n=n, style=style)
-            if drape:
-                self._drape(lock, drape)
-
-        def emit(self, ctx):
-            self.builder.renorm()
-            body, violet, petal = _materials()
-            for name, bag in self.builder.bags.items():
-                mat = body
-                if name in {"waves_back", "waves_side", "waves_silk"}:
-                    mat = violet
-                elif name in {"waves_outer", "waves_glints", "face_locks", "fringe_light"}:
-                    mat = petal
-                bag.flush(ctx, "gh_" + name, mat, 0.0)
+    _SIDE = groom.Suspension(
+        "hair_s", hairlock.Swing(stiff=0.095, damp=0.075, grav=0.60, wind=0.66, radius=0.014),
+        _RELEASE, _RELEASE[1], "first_below", 0.045, hairlock.Tether(0.24, (0.980, 1.265), "chest", "hips"),
+    )
+    _BACK = groom.Suspension(
+        "hair_b", hairlock.Swing(stiff=0.065, damp=0.055, grav=0.51, wind=1.08, radius=0.018),
+        _RELEASE, _RELEASE[1], "first_below", 0.045, hairlock.Tether(0.14, (0.980, 1.265), "chest", "hips"),
+    )
 
 
     def _fan(g, side):
@@ -521,12 +453,10 @@ if NATIVE:
                 rows = []
                 for elev, width in ((91, 3), (75, 12), (57, 19), (36, 23),
                                     (17, 24), (0, 24), (-10, 23)):
-                    e = math.radians(elev)
-                    a = math.radians(theta + (5.0 - j) * math.cos(e))
-                    reach = math.cos(e) * (1.0 + 0.009 * math.sin(1.6 * j + side))
-                    x = 94 * math.sin(a) * reach
-                    y = 13.0 - (118 if theta > 90 else 100) * math.cos(a) * reach
-                    z = 1595 + 113 * math.sin(e)
+                    x, y, z = groom.meridian(
+                        theta, elev, origin=(0, 13.0, 1595), axes=(94, 118 if theta > 90 else 100, 113),
+                        drift=5.0 - j, scale=1.0 + 0.009 * math.sin(1.6 * j + side),
+                    )
                     # Roll rearwards over several stations rather than making a
                     # sharp bend at the ear: the inside edge must not fold over.
                     y += (12 if j < 3 else 4) * max(0.0, (17 - elev) / 27) ** 2
@@ -544,35 +474,11 @@ if NATIVE:
 
 
     def _fringe(g):
-        """V7 fringe (round 2, lead P0 on pilot_views/face):
-
-          * Roots of every leaf now start as a point (width 0) at z 1.704, tucked under the
-            crown cap - no flat-cut root strip shows at the top-left of the head.
-          * U0/U1/U2p/U3p + -X twins (wide, under): full-forehead curtain; tips shortened to
-            z 1.590-1.599 so they hide behind the main arcs and no longer add petals.
-          * A1-A4 + twins (blade, tip melt 0.020): the curved main locks that shape the lower
-            edge.  A1 sweeps left across the centre (tip z 1.576); A2 now bows to x=24 and
-            returns to x=10, widened so the two white slits at +-12..17 mm (z 1.60-1.63)
-            are closed; A3 bows .049 -> .032 (z 1.583); A4 sweeps out and flicks (z 1.596).
-          * B1-B4 (slim arcs): tips shortened to z 1.601-1.606 (hidden above the A arcs) so
-            the bottom edge carries fewer solid triangular petals.
-          * F2/F3/F4/F6 + one crossing pair X1/X2 (fringe_fine): the +X temple babies were
-            removed (they ran into the moved-in ear and the +Y-shifted small star).  X1/X2
-            are two fine asymmetric curves with tapered, translucent ends.
-
-        +X outer leaves (U3p, U2p, A4p, B3p) still pass behind the star hairpin family;
-        outer rows at z 1.66-1.69 pass forward of the ear shells.
-        """
-        def leaf(rows, *, bag="fringe", sec="blade", h=0.185, arch=3.2, roll=0.0, tone=-0.02,
-                 n=84, wob=0.02, under=0.16, line=1.0, side=1, melt=None):
-            q = [[r[0] * side, r[1], r[2], r[3]] for r in rows]
-            soft_roll = (roll * 0.40 if isinstance(roll, (int, float))
-                         else [(t, v * 0.40) for t, v in roll])
-            g.lock(bag, 1, q, n=n, sec=sec, face=hairlock.hull_n, roll=soft_roll, arch=arch,
-                   h=h, span=(0.0, 0.50), tone=tone, wob=wob, under=under, line=line, melt=melt)
-
-        def mirror(rows):
-            return [(-r[0], r[1], r[2], r[3]) for r in rows]
+        # Reflected guides keep their own measured profiles at the ear. A roll
+        # ratio controls how much of the first turn reappears on the other side.
+        leaf = replace(g, section="blade", thickness=0.175, rings=84, roll_gain=0.40,
+                       style=replace(g.style, facing=hairlock.hull_n, span=(0.0, 0.50),
+                                     k=3.2, wob=0.020, under=0.16))
 
         # ---------------------------------------------------------------- under curtain (wide)
         u0 = [(0, 3, 1704, 0), (1, -14, 1702, 10.5), (1, -36, 1685, 14.5), (1, -58, 1663, 15.0),
@@ -596,15 +502,12 @@ if NATIVE:
         u_rolls = ([(0, .03), (.5, .10), (.82, -.06), (1, -.20)],
                    [(0, -.02), (.5, -.12), (.82, .08), (1, .22)],
                    [(0, .02), (.5, .14), (.82, -.08), (1, -.24)])
-        leaf(u0, sec="wide", h=0.225, arch=3.0, roll=[(0, .02), (.5, .08), (.82, -.06), (1, -.16)],
-             tone=0.04, n=80, wob=0.015, under=0.14)
-        leaf(mirror([(x + 1, y, z, w * .96) for x, y, z, w in u0]), sec="wide", h=0.225, arch=3.0,
-             roll=[(0, -.02), (.5, -.08), (.82, .06), (1, .16)], tone=0.04, n=80, wob=0.015, under=0.14)
-        for plus, minus, roll in ((u1, mirror(u1), u_rolls[0]), (u2p, mirror(u2), u_rolls[1]),
-                                  (u3p, mirror(u3), u_rolls[2])):
-            leaf(plus, sec="wide", h=0.235, arch=3.4, roll=roll, tone=0.035, n=88, wob=0.018, under=0.14)
-            leaf(minus, sec="wide", h=0.235, arch=3.4, roll=[(t, v * 0.92) for t, v in roll],
-                 tone=0.035, n=88, wob=0.018, under=0.14)
+        leaf.pair("fringe", u0, opposite=[(x + 1, y, z, w * .96) for x, y, z, w in u0],
+                  sec="wide", h=0.225, arch=3.0, roll=[(0, .02), (.5, .08), (.82, -.06), (1, -.16)],
+                  tone=0.04, n=80, wob=0.015, under=0.14)
+        for plus, minus, roll in zip((u1, u2p, u3p), (u1, u2, u3), u_rolls):
+            leaf.pair("fringe", plus, opposite=minus, roll=roll, roll_ratio=0.92,
+                      sec="wide", h=0.235, arch=3.4, tone=0.035, n=88, wob=0.018, under=0.14)
 
         # ---------------------------------------------------------------- curved main locks
         a1 = [(1, 3, 1704, 0), (3, -16, 1702, 8.5), (6, -40, 1685, 12.5), (5, -63, 1663, 13.0),
@@ -622,16 +525,12 @@ if NATIVE:
         a4p = [(8, 4, 1704, 0), (22, -11, 1701, 7.0), (40, -32, 1685, 9.0), (56, -49, 1664, 9.6),
                (68, -53, 1641, 9.2), (75, -57, 1620, 7.2), (76, -58, 1606, 4.2), (71, -58, 1599, 1.4),
                (65, -56, 1596, 0)]
-        a_items = ((a1, mirror(a1), [(0, 0), (.42, .16), (.78, -.12), (1, -.30)], -0.020),
-                   (a2, mirror(a2), [(0, .01), (.42, .18), (.78, -.12), (1, -.28)], -0.012),
-                   (a3, mirror(a3), [(0, -.01), (.42, -.16), (.78, .12), (1, .28)], -0.024),
-                   (a4p, mirror(a4), [(0, .01), (.42, .15), (.78, -.11), (1, -.28)], -0.030))
-        tip_melt = (0.0, 0.020)
+        a_items = ((a1, a1, [(0, 0), (.42, .16), (.78, -.12), (1, -.30)], -0.020),
+                   (a2, a2, [(0, .01), (.42, .18), (.78, -.12), (1, -.28)], -0.012),
+                   (a3, a3, [(0, -.01), (.42, -.16), (.78, .12), (1, .28)], -0.024),
+                   (a4p, a4, [(0, .01), (.42, .15), (.78, -.11), (1, -.28)], -0.030))
         for plus, minus, roll, tone in a_items:
-            leaf(plus, sec="blade", h=0.175, arch=3.2, roll=roll, tone=tone, n=84, wob=0.020,
-                 melt=tip_melt)
-            leaf(minus, sec="blade", h=0.175, arch=3.2, roll=[(t, v * 0.90) for t, v in roll],
-                 tone=tone, n=84, wob=0.020, melt=tip_melt)
+            leaf.pair("fringe", plus, opposite=minus, roll=roll, roll_ratio=0.90, tone=tone, melt=(0.0, 0.020))
 
         # ---------------------------------------------------------------- slim interleaved arcs
         b1 = [(2, 2, 1704, 0), (4, -18, 1701, 5.4), (8, -42, 1684, 7.5), (9, -66, 1660, 8.0),
@@ -644,11 +543,9 @@ if NATIVE:
                (65, -54, 1640, 5.4), (66, -56, 1622, 4.0), (63, -57, 1612, 2.6), (61, -58, 1606, 0)]
         b4 = [(-4, 2, 1704, 0), (-6, -18, 1701, 4.2), (-4, -42, 1684, 5.4), (2, -65, 1661, 5.4),
               (7, -84, 1638, 4.8), (9, -94, 1622, 3.4), (8, -96, 1610, 2.2), (7, -95, 1601, 0)]
-        for plus, minus, roll, tone in ((b1, mirror(b1), .05, -0.040), (b2, mirror(b2), .07, -0.030),
-                                        (b3p, mirror(b3), .08, -0.034)):
-            leaf(plus, sec="blade", h=0.155, arch=2.8, roll=roll, tone=tone, n=76, wob=0.022)
-            leaf(minus, sec="blade", h=0.155, arch=2.8, roll=-roll, tone=tone, n=76, wob=0.022)
-        leaf(b4, sec="blade", h=0.150, arch=2.8, roll=-.06, tone=-0.040, n=72, wob=0.022)
+        for plus, minus, roll, tone in ((b1, b1, .05, -0.040), (b2, b2, .07, -0.030), (b3p, b3, .08, -0.034)):
+            leaf.pair("fringe", plus, opposite=minus, roll=roll, tone=tone, h=0.155, arch=2.8, n=76, wob=0.022)
+        leaf.lock("fringe", 1, b4, h=0.150, arch=2.8, roll=-.06, tone=-0.040, n=72, wob=0.022)
 
         # ---------------------------------------------------------------- needle wisps
         wisps = [
@@ -666,8 +563,8 @@ if NATIVE:
              (-93, -51, 1606, 0)],
         ]
         for i, rows in enumerate(wisps):
-            leaf(rows, bag="fringe_fine", sec="hairline", h=0.36, arch=0.4, roll=0.0,
-                 tone=-0.05 - 0.01 * (i % 2), n=52, wob=0.0, under=0.10)
+            leaf.lock("fringe_fine", 1, rows, sec="hairline", h=0.36, arch=0.4, roll=0.0,
+                      tone=-0.05 - 0.01 * (i % 2), n=52, wob=0.0, under=0.10)
 
         # ---------------------------------------------------------------- crossing light arcs
         # Two fine flyaways turn at different heights, tapering before the brow.
@@ -681,8 +578,8 @@ if NATIVE:
              (19, -95, 1593, .16), (21, -93, 1589, 0)],
         ]
         for rows in light_x:
-            leaf(rows, bag="fringe_light", sec="thin", h=0.38, arch=0.6, roll=.06, tone=0.085,
-                 n=60, wob=0.0, under=0.06, line=0.46, melt=(0.0, 0.032))
+            leaf.lock("fringe_light", 1, rows, sec="thin", h=0.38, arch=0.6, roll=.06, tone=0.085,
+                      n=60, wob=0.0, under=0.06, line=0.46, melt=(0.0, 0.032))
 
 
     def _temple(g, side):
@@ -783,7 +680,12 @@ if NATIVE:
 
 
     def build(ctx) -> None:
-        g = _Groom(ctx)
+        b = hairlock.Build(ctx)
+        g = groom.GuideSet(
+            b, hairlock.Style(facing=_front, bend=0.105, under=0.20), "both", 0.46, 80,
+            units_per_m=1000.0, smooth_width=True,
+            suspension=lambda name: _SIDE if name.startswith(_SIDE.group) else _BACK,
+        )
         for side in (-1, 1):
             _fan(g, side)
             _fluff(g, side)
@@ -795,16 +697,9 @@ if NATIVE:
         g.lock("ahoge", 1, [(-8,-21,1701,2), (-12,-26,1717,7), (-9,-29,1736,7),
                             (6,-31,1750,5), (24,-31,1754,3), (39,-29,1748,2), (44,-27,1740,0)],
                h=0.44, n=42, span=(0.0, 0.50))
-        g.emit(ctx)
-
-
-    def attach_v8_portrait(ctx, head, objects):
-        """After hair, ears and jewellery exist, before Ctx.finish: one production and preview path."""
-        from . import envelope_v8, fringe_v8, drops_v8, earseat_v8, pins_v8
-
-        widths = envelope_v8.fit(objects)
-        fittings = {"ears": earseat_v8.fit(objects)}
-        fittings["pins"] = pins_v8.fit(objects)
-        fittings["drops"] = drops_v8.fit(ctx, head, objects)
-        shadow, stats = fringe_v8.install(ctx, head, objects)
-        return shadow, {"widths_mm": widths, "fringe": stats, "fittings": fittings}
+        b.renorm()
+        body, violet, petal = _materials()
+        colors = dict.fromkeys(("waves_back", "waves_side", "waves_silk"), violet)
+        colors.update(dict.fromkeys(("waves_outer", "waves_glints", "face_locks", "fringe_light"), petal))
+        for name, bag in b.bags.items():
+            bag.flush(ctx, "gh_" + name, colors.get(name, body), 0.0)

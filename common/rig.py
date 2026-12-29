@@ -61,6 +61,8 @@ _SHELL_SUFFIXES: Final[tuple[str, ...]] = value("rig", "SHELL_SUFFIXES", ())
 
 
 def _project(view: str, px: float, py: float) -> tuple[float, float]:
+    if view not in _ORIGINS or not S > 0:
+        raise ValueError(f"制图投影需要明确填写比例和视图基点：{view}")
     x, y = _ORIGINS[view]
     return ((x - px if view == "back" else px - x) / S, (y - py) / S)
 

@@ -25,12 +25,14 @@ from common.hairlock import (
     Section,
     Span,
     Table,
+    arc_section,
     body_n,
     dense,
     frame,
     off_skirt,
     read,
     resample,
+    scale_profile,
     ss,
     unit,
 )
@@ -61,6 +63,11 @@ class Ridge:
     x: Profile  # its place across, -1..1
     h: Profile  # height in metres, below 0 for a hollow
     r: Span  # reach to the left and to the right, in units of x
+
+    @classmethod
+    def straight(cls, root: float, tip: float, height: float, reach: float) -> Ridge:
+        """Constant-height relief drifting linearly across a section."""
+        return cls([(0, root), (1, tip)], height, (reach, reach))
 
 @final
 @dataclass(frozen=True, slots=True)
@@ -105,6 +112,29 @@ class Sheet:
     base: int  # number of its first point
     faces: tuple[int, int]  # from, up to
     pair: Ints  # per point: the one of the upper side that lies over it (itself on the upper side)
+
+def orient_fork(fork: Fork, ridges: Sequence[Ridge], *, flip: bool) -> tuple[Fork, Sequence[Ridge]]:
+    """Convert side-relative coordinates to sheet order, including nested tips.
+
+    Explicit 3D paths are already in world space. Reverse only the transverse
+    order, lateral positions, turn and twist; depth and pitch are unchanged.
+    """
+    if not flip:
+        return fork, ridges
+
+    def reflect(values: Sequence[Ridge]) -> list[Ridge]:
+        return [replace(r, x=scale_profile(r.x, -1), r=r.r[::-1]) for r in values]
+
+    def reverse(node: Fork) -> Fork:
+        branches = [
+            replace(q, x=scale_profile(q.x, -1), yaw=scale_profile(q.yaw, -1),
+                    twist=scale_profile(q.twist, -1), ridges=reflect(q.ridges),
+                    fork=reverse(q.fork) if q.fork else None)
+            for q in reversed(node.to)
+        ]
+        return replace(node, at=[-x for x in reversed(node.at)], to=branches)
+
+    return reverse(fork), reflect(ridges)
 
 def tab(q: Profile) -> Curve:
     """a number or a table [(t, value), ...] -> a smooth function of t that never overshoots"""
@@ -361,13 +391,8 @@ def sheet(
     thick = THICK * free[:, None] + 1.3 * hs[:, None] * (1 - free[:, None])
     low = top - thick * (1 - np.abs(x[None]) ** 3) ** 0.6
     kk = tab(k)(q)
-    kk = np.where(np.abs(kk) < 1e-4, 1e-4, kk)[:, None]
-    ang = x[None] * ws[:, None] * kk
-
-    def bent(y: F64) -> tuple[F64, F64]:
-        return np.sin(ang) / kk + y * np.sin(ang), -(1 - np.cos(ang)) / kk + y * np.cos(ang)
-
-    upper, lower = bent(top), bent(low)
+    kk = np.where(np.abs(kk) < 1e-4, 1e-4, kk)
+    upper, lower = arc_section(x, ws, kk, top, low)
     bs.points.append(np.concatenate([_rings(c, sd, nn, upper, lower).reshape(-1, 3), line[-1:]]))
     made = Lock(
         bag=bag,

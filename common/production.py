@@ -50,10 +50,13 @@ class Assembly:
 
     def layer(self, kind, op, *args):
         """Record actual mesh ownership at the point of creation; no name guessing on reopen."""
-        start = len(self.ctx.objs)
+        # A construction can retire a temporary guide and emit fewer objects.
+        # Keep the actual list entries alive, not just their names or positions.
+        before = {id(obj): obj for obj in self.ctx.objs}
         result = op(*args)
-        for obj in self.ctx.objs[start:]:
-            obj["garment_layer"] = kind
+        for obj in self.ctx.objs:
+            if id(obj) not in before:
+                obj["garment_layer"] = kind
         return result
 
     def hair(self, module):
@@ -91,7 +94,7 @@ class Assembly:
         self.ctx.after.append(finish_hands)
 
 
-def assemble(spec, recipe, name: str, pose: str, out: Path, *, matrix=False, head_review=False):
+def assemble(spec, recipe, name: str, pose: str, out: Path, *, matrix=False, head_review=False, garment_review=False):
     import bpy
     with trace_build(name,out,"native"):
         _, ex = painters()
@@ -101,9 +104,14 @@ def assemble(spec, recipe, name: str, pose: str, out: Path, *, matrix=False, hea
         params = spec["controls"]
         fitting_room = params.outfit == "underwear"
         p.people()
+        # Set the same cranial scale before outfits hook their pose and hair chains.
+        from .placement import frame_head
+        p.ctx.after.append(frame_head)
         recipe.model(p)
         foundation.complete(p)
         rig = p.run(p.ctx.finish)
+        from . import pelvis
+        p.run(pelvis.release, rig, tuple(p.ctx.objs))
         if not fitting_room and hasattr(recipe,"before_expression"):
             recipe.before_expression(p,rig)
         menu = p.run(ex.install)
@@ -121,12 +129,27 @@ def assemble(spec, recipe, name: str, pose: str, out: Path, *, matrix=False, hea
         measurement = p.run(session.apply, params)
         spec["camera"] = session.camera
         spec["head"]["center"] = session.camera["portrait"]
-        write_json(out / "assembly.json", dict(steps=p.steps, portrait=spec["portrait"], pose=pose,
-                   controls=asdict(params), layers=layers, camera=spec["camera"], measurement=measurement))
+        record = dict(steps=p.steps, face_engine="face_v8", pose=pose, controls=asdict(params),
+                      layers=layers, camera=spec["camera"], measurement=measurement)
+        if not fitting_room and (sheet := spec.get("flat_pattern")):
+            from .illustration import pin_targets
+            record["flat_pattern"] = dict(sheet, hits=pin_targets(bpy.context.scene, layers, sheet))
+        write_json(out / "assembly.json", record)
         host.finalize(spec,name,pose,rig,menu,ex.NAME,"OpusPush",labels,out)
+        from . import body_evidence
+        body_evidence.capture(bpy.context.scene, session, layers, out)
+        if garment_review:
+            from .fit_sheet import contact
+            mount_gaps = {}
+            hits = contact(bpy.context.scene, session.names, layers["outer"], mount_gaps=mount_gaps)
+            print("GARMENT_CONTACT", hits, flush=True)
+            write_json(out / "garment_fit.json", dict(source=name, intersections=hits, mount_gaps_mm=mount_gaps))
         if head_review:
             from .photography import neck_stress
             neck_stress(bpy.context.scene, out / "neck_frames", session)
-        if matrix:
+        if matrix in ("seams", "fit"):
+            from .fit_sheet import capture
+            capture(bpy.context.scene, out / "fit_frames", session, matrix == "fit")
+        elif matrix:
             from .photography import matrix_shots
             matrix_shots(bpy.context.scene, out / "matrix_frames", session, params, matrix)

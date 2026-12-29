@@ -45,6 +45,9 @@ def orbit_y(x, z):
     lateral = np.maximum(np.abs(dx+IRIS_INSET)-IRIS_X, 0.)
     # Recess the whole assembly, including the lids carried by the same skin.
     origin, recess, x_slope, z_slope, curvature = _ORBIT
+    if isinstance(curvature, (list, tuple)):
+        nasal, temporal = curvature
+        curvature = np.where(dx + IRIS_INSET < 0., nasal, temporal)
     return origin + recess + x_slope*dx + z_slope*dz + curvature*lateral*lateral
 
 
@@ -151,19 +154,57 @@ def iris_surface(add, side, name, mat, *, cornea=False):
     return obj
 
 
-def _lashes(add, side, upper, lower, crease):
-    # The temporal sweep and each tuft share a measured lash root with the motion rig.
-    t = np.sin(np.linspace(-1.563,1.563,201))
-    x = side*(LID_X+t*EYE_HALF)
-    lo, hi = lid_bounds(t*side,side)
+def _upper_profile():
+    """One continuous root, width and standoff field from the tear duct to the wing tip."""
+    t = np.sin(np.linspace(-1.563, 1.563, 201))
+    _, hi = lid_bounds(t, 1)
+    weight = np.maximum(0., 1.-t*t)**.48
+    lower = _lash_root(hi, t)
     thick = .001*_BRUSH(t)
-    lower_edge = _lash_root(hi, t)
-    upper_edge = lower_edge + thick
-    sweep = np.linspace(0.,1.,35)[1:]
-    wing_span, rise, sag = _LASH["wing"]
-    wing_x = x[-1]+side*wing_span*sweep
-    wing_z = lower_edge[-1]+rise*sweep - sag*np.sin(np.pi*sweep)
+    sweep = np.linspace(0., 1., 35)[1:]
+    span, rise, sag = _LASH["wing"]
+    wing_z = lower[-1] + rise*sweep - sag*np.sin(np.pi*sweep)
     feather = PchipInterpolator([0., .27, .62, 1.], [thick[-1], *_LASH["feather"]])(sweep)
+    base, belly, slope, tip, gain = _LASH["sweep_depth"]
+    gap = np.r_[base+belly*weight+slope*t, tip+gain*sweep]
+    return t, np.r_[t, t[-1]+span/EYE_HALF*sweep], np.r_[lower, wing_z], np.r_[thick, feather], gap
+
+
+def _tuft_root(index, profile):
+    """Position, seated base and local liner width. Roots on the wing are valid, too."""
+    _, axis, lower, thick, _ = profile
+    row = _LASH["upper_tufts_mm"][index]
+    t = row[0]
+    if not -1. <= t <= axis[-1]:
+        raise ValueError("睫束根部超出眼线及外翼")
+    height = row[5] if len(row) > 5 else _LASH["tuft_height"]
+    return t, np.interp(t, axis, lower+height*thick), np.interp(t, axis, thick)
+
+
+def _tuft_curve(t, span, lift, width, sign):
+    """A tapered cross-section, in the same order for rest and closed poses."""
+    a, b = np.meshgrid(np.linspace(0., 1., 22), np.linspace(-.5, .5, 7))
+    cross = width * (1.-.987*a)**1.13 * b
+    normal = _LASH.get("tuft_normal", (.78, .67))
+    if normal is None:
+        length = np.hypot(span, lift)
+        if not length:
+            raise ValueError("睫束的根梢不能重合")
+        normal = lift/length, span/length
+    lead, curl, bow, tuck = _LASH.get("tuft_curve", (.42, 1.19, .00018, .00115))
+    x = LID_X + t*EYE_HALF + span*(a + lead*a*(1.-a)) - sign*normal[0]*cross
+    z = sign*(lift*((1.-curl)*a+curl*a*a)-bow*np.sin(np.pi*a)) + normal[1]*cross
+    if sign > 0:
+        z -= tuck*np.maximum(1.-a/.33, 0.)**2*np.maximum(2.*b, 0.)
+    return x, z, a, b
+
+
+def _lashes(add, side, upper, lower, crease):
+    profile = _upper_profile()
+    t, axis, lower_edge, thick, extent = profile
+    x = side*(LID_X+t*EYE_HALF)
+    lo, _ = lid_bounds(t, 1)
+    upper_edge = lower_edge + thick
     def band(name, mat, x, z0, z1, gap, rear=None):
         s, v = np.meshgrid(np.linspace(0.,1.,len(x)), np.linspace(0.,1.,BAND_ROWS))
         z = z0+(z1-z0)*v
@@ -171,10 +212,7 @@ def _lashes(add, side, upper, lower, crease):
             gap = gap+.00040*np.sin(np.pi*v)
         return add(name,mat,x,z,gap,(s,v),reverse=side<0,back_gap=rear)
     weight = np.maximum(0.,1.-t*t)**.48
-    base_gap, belly, slope, tip_gap, tip_gain = _LASH["sweep_depth"]
-    extent = np.r_[base_gap+belly*weight+slope*t, tip_gap+tip_gain*sweep]
-    band("eyeline",upper,np.r_[x,wing_x],np.r_[lower_edge,wing_z],
-         np.r_[upper_edge,wing_z+feather],extent,.00006)
+    band("eyeline",upper,side*(LID_X+axis*EYE_HALF),lower_edge,upper_edge,extent,.00006)
     ink = t > -.44
     thin, mid, outer = _LASH["lower_width"]
     fine = (thin+mid*weight+outer*np.maximum(t,0.)**8)*np.clip((t+.45)/.38,.02,1.)
@@ -190,33 +228,36 @@ def _lashes(add, side, upper, lower, crease):
     join = PchipInterpolator(knots, _LASH["hook_upper_mm"])(k)
     band("outer_return",lower,cx[::-1],EYE_Z+.001*back[::-1],
          EYE_Z+.001*join[::-1],.00121,.00006)
-    fold = (t>-.91)&(t<.64)
+    start, stop = _LASH["crease_span"]
+    fold = (t > start) & (t < stop)
     crease_gap, tilt = _LASH["crease_offset"]
-    z = upper_edge[fold]+crease_gap+tilt*t[fold]
-    w = .00002+.00052*np.sin(np.linspace(0.,np.pi,len(z)))
+    offset = crease_gap + tilt*t[fold]
+    if arc := _LASH.get("crease_arc_mm"):
+        offset = .001*PchipInterpolator(*zip(*arc))(t[fold])
+    z = upper_edge[:len(t)][fold] + offset
+    w = .00002 + (_LASH["crease_half"]-.00002)*np.sin(np.linspace(0., np.pi, len(z)))
     band("crease",crease,x[fold],z-w,z+w,.0002)
-    def tuft(name, mat, t0, span, lift, width, base, sign, fan=0.):
+
+    def tuft(name, mat, t0, span, lift, width, base, sign, reach=0.):
         # Both faces meet at a rolled edge. Bases overlap the solid liner; tips lean out in Y.
-        a, b = np.meshgrid(np.linspace(0.,1.,22), np.linspace(-.5,.5,7))
-        cross = width * (1.-.987*a)**1.13
-        spread = cross*b
-        x = side * (LID_X + t0*EYE_HALF + span*(a + .42*a*(1.-a)) - sign*spread*.78)
-        z = base + sign*lift*(-.19*a+1.19*a*a)-sign*.00018*np.sin(np.pi*a) + .67*spread
+        xx, zz, a, b = _tuft_curve(t0, span, lift, width, sign)
+        root_u = np.arcsin(np.clip(t0, -1., 1.))/3.126 + .5
         if sign > 0:
-            # Keep the return corner of each tuft inside the stroke at rest.
-            z -= .00115*np.maximum(1.-a/.33,0.)**2*np.maximum(2.*b,0.)
-        root_u = (np.arcsin(t0)/3.126+.5)*(len(t)-1)/(len(wing_x)+len(t)-1) if sign > 0 else (np.arcsin(t0)/3.126+.5)
-        tex_u = root_u + (1.-root_u)*a**3
-        if sign > 0:
-            gap = .00224 + (.00116+fan)*a**.80 + .00015*(1.-a)*(1.-4*b*b)
+            root_u = (root_u*(len(t)-1)/(len(axis)-1) if t0 <= t[-1] else
+                      np.interp(t0, axis, np.linspace(0., 1., len(axis))))
+            gap = .00224 + reach*a**.80 + .00015*(1.-a)*(1.-4*b*b)
             back = gap - .000055 - .00098*(1.-a)**1.25
         else:
             gap = .00070 + .00042*a
             back = gap - .00006 - .00032*(1.-a)
-        add(name,mat,x,z,gap,(tex_u,b+.5),reverse=side<0,back_gap=back)
-    for k,(pos,dx,dz,width) in enumerate(_LASH["upper_tufts_mm"], 1):
-        base = np.interp(pos,t,lower_edge+_LASH["tuft_height"]*thick)
-        tuft(f"lash_{k}",upper,pos,dx/1000.,dz/1000.,width/1000.,base,1,_LASH["fan"])
+        tex_u = root_u + (1.-root_u)*a**3
+        add(name,mat,side*xx,base+zz,gap,(tex_u,b+.5),reverse=side<0,back_gap=back)
+
+    for k, row in enumerate(_LASH["upper_tufts_mm"]):
+        pos, base, _ = _tuft_root(k, profile)
+        dx, dz, width = row[1:4]
+        reach = row[4]/1000. if len(row) > 4 else .00116+_LASH["fan"]
+        tuft(f"lash_{k+1}",upper,pos,dx/1000.,dz/1000.,width/1000.,base,1,reach)
     for k,(pos,dx,dz,width) in enumerate(_LASH["lower_tufts"], 1):
         tuft(f"lower_lash_{k}",lower,pos,dx,dz,width,np.interp(pos,t,lo),-1)
 
@@ -254,7 +295,8 @@ def iris_pigment(side, n=2048):
     stops = _CONFIG["iris_stops"]
     # Turn the cool canopy and the warmer pool around the pupil. Off-axis
     # colour, not a horizontal stripe, gives the lens an inner volume.
-    arc = y + .064*(1.-x*x) + .024*x
+    crown, bend, tilt = paint.get("horizon", (.064, .064, .024))
+    arc = y + (crown - bend*x*x) + tilt*x
     rgb = scale(stops, paint["washes"], arc)
     heart = np.hypot(x*.93+.05,(y-.49)*.88)
     wash(paint["heart"], smooth(.99,.62,heart)*smooth(-.36,.12,y)*.63)
@@ -271,12 +313,50 @@ def iris_pigment(side, n=2048):
     pupil = np.hypot(px,py)
     wash(paint["pupil"], smooth(1.17,.85,pupil)*.96)
     inside = smooth(.86,.56,pupil)*(.75+.25*smooth(-.65,.55,py))
-    wash(paint["core"], inside)
+    core = paint["core"]
+    if grade := paint.get("pupil_grade"):
+        steps, colors = zip(*grade)
+        core = scale(steps, colors, .5+.5*py)
+        inside = smooth(1.04, .95, pupil)
+    wash(core, inside)
     wash(_CONFIG["limbus_rgb"], smooth(.961,1.033,r))
     a = np.clip(np.rint(rgb),0,255).astype(np.uint8)
     rgba = np.empty((n,n,4),np.uint8)
     rgba[...,:3], rgba[...,3] = a, 255
     return rgba
+
+
+def _striations(canvas, paint):
+    """Alternating radial fibres and a scalloped caustic, in iris-local coordinates."""
+    from common import facedraw as pen
+    from math import pi, sin
+
+    if fibres := paint.get("fibres"):
+        count, seed, light, shade = fibres
+        random = pen._rng(seed)
+        for i in range(count):
+            angle = pi * (i + .8*random.random()) / count
+            root = .40 + .12*random.random()
+            tip = min(.93, root + .16 + .30*random.random())
+            width = .007 + .010*random.random()
+            skew = .05*(random.random()-.5)
+            path = [pen._polar(root, angle), pen._polar((root+tip)*.5, angle+skew),
+                    pen._polar(tip, angle+.4*skew)]
+            tint = pen.mix(*(shade if i%2 else light), sin(angle))
+            canvas.drawPath(pen.taper(path, [(0, 0), (.3, width), (1, 0)], 7),
+                            pen.ink(tint, .13 if i%2 else .20, blur=.004))
+    if shell := paint.get("caustic"):
+        radius, pitch, lengths, color, thread = shell
+        for i, height in enumerate(lengths):
+            angle = pi/2 + pitch*(i-(len(lengths)-1)/2)
+            shape = [pen._polar(radius-height*r, angle+pitch*d) for d, r in
+                     ((-.55, 0.), (-.66, .55), (0., 1.), (.66, .55), (.55, 0.))]
+            canvas.drawPath(pen.blob(shape), pen.ink(color, .70, blur=.020))
+            if i:
+                seam = angle - pitch/2
+                path = [pen._polar(radius-height*f, seam) for f in (.05, .45, .75)]
+                canvas.drawPath(pen.taper(path, [(0, .01), (.5, .016), (1, 0)], 10),
+                                pen.ink(thread, .40, blur=.008))
 
 
 def iris_pixels(side, n=2048):
@@ -287,12 +367,13 @@ def iris_pixels(side, n=2048):
     rgba = iris_pigment(side, n)
     paint = _CONFIG["iris_profiles"][iris_tag(side)]
     marks = paint.get("catchlights", _CONFIG["catchlights"])
-    if not marks:
+    if not marks and not paint.get("fibres") and not paint.get("caustic"):
         return rgba
     surface = skia.Surface(n,n)
     cv = surface.getCanvas()
     cv.translate(n/2,n/2)
     cv.scale(n/2,n/2)
+    _striations(cv, paint)
     shapes = {"oval": facedraw.ell, "sparkle": facedraw._sparkle}
     for shape, centre, rx, ry, color, opacity, blur in marks:
         x, y = paint["glint_origin"] if centre is None else centre
@@ -660,6 +741,77 @@ if NATIVE:
         _oral(ctx, front_y)
 
 
+    def _lens_overlays(offered, n=1024):
+        """Pack the selector’s optical reflections once. Do not bake them onto skin."""
+        from common import facedraw as pen
+        from common.drawing import skia
+
+        overlays = []
+        for i, entry in enumerate(offered):
+            state = entry.state
+            picture = state.iris_reflection
+            reflection = picture is not None and state.reflection > 0
+            if not reflection and state.tear <= 0:
+                continue
+            layer = skia.Surface(n, n)
+            cv = layer.getCanvas()
+            cv.translate(n/2, n/2)
+            cv.scale(n/2, n/2)
+            if reflection:
+                q, y = .84*state.reflection_size, -state.reflection_y
+                rect = skia.Rect.MakeLTRB(-q, y-q, q, y+q)
+                sampler = skia.SamplingOptions(skia.CubicResampler.Mitchell())
+                alpha = min(1., state.reflection)
+                for blend, strength in ((skia.BlendMode.kSrcOver, .92), (pen.SCR, .30)):
+                    paint = skia.Paint(AntiAlias=True, Alphaf=alpha*strength)
+                    paint.setBlendMode(blend)
+                    cv.drawImageRect(pen.load_rgba(picture), rect, sampler, paint)
+            if state.tear > 0:
+                # Let the crescent sit just above the real lower lid, also for a narrow fissure.
+                t = (EYE_X - IRIS_INSET - LID_X)/EYE_HALF
+                floor = (EYE_Z - float(lid_bounds(t, 1)[0]))/IRIS_Z
+                rim = min(.8, floor*.88)
+                path = [(-.72, .65*rim), (0., rim), (.72, .65*rim)]
+                tint = _CONFIG["limbus_edge"]
+                cv.drawPath(pen.taper(path, [(0., 0.), (.5, .12), (1., 0.)], 24),
+                            pen.ink(tint, .50*state.tear, blur=.024))
+                cv.drawPath(pen.ell(.29, .8*rim, .08, .07), pen.ink(tint, .85*state.tear))
+            rgba = np.empty((n, n, 4), np.uint8)
+            info = skia.ImageInfo.Make(n, n, skia.kRGBA_8888_ColorType, skia.kUnpremul_AlphaType)
+            layer.readPixels(info, rgba, n*4, 0, 0)
+            file = face.save_png(str(OUTPUT / f"lens_{i}.png"), rgba)
+            image = bpy.data.images.load(file, check_existing=True)
+            image.pack()
+            overlays.append((image, [float(k == i) for k in range(len(offered))]))
+        return overlays
+
+
+    def _bind_overlays(nt, overlays, menu, path, first):
+        """Follow the same refracted UV and native selector as the pigment below."""
+        from common.posekeys_v8 import follow
+
+        color = nt.nodes["V8_IrisPigment"].inputs[0]
+        base = color.links[0].from_socket
+        vector = base.node.inputs["Vector"].links[0].from_socket
+        for image, weights in overlays:
+            tex = nt.nodes.new("ShaderNodeTexImage")
+            tex.image = image
+            tex.extension = "EXTEND"
+            nt.links.new(vector, tex.inputs["Vector"])
+            gate = nt.nodes.new("ShaderNodeMath")
+            gate.operation = "MULTIPLY"
+            nt.links.new(tex.outputs["Alpha"], gate.inputs[0])
+            gate.inputs[1].default_value = weights[0]
+            follow(gate.inputs[1], "default_value", weights, menu, path, first)
+            mix = nt.nodes.new("ShaderNodeMixRGB")
+            nt.links.new(gate.outputs[0], mix.inputs[0])
+            nt.links.new(base, mix.inputs[1])
+            nt.links.new(tex.outputs["Color"], mix.inputs[2])
+            base = mix.outputs[0]
+        if overlays:
+            nt.links.new(base, color)
+
+
     def bind_expression_menu(menu, path, first, offered):
         """Link the native selector to independent optical grids and mouth surfaces."""
         from common import eyemotion_v8, oralmotion_v8
@@ -672,8 +824,10 @@ if NATIVE:
         oralmotion_v8.bind(menu, path, first, offered)
         # Reuse the local limbal mask; a glint brightens only the iris, not the face.
         shine = _shine(offered)
+        overlays = _lens_overlays(offered)
         for side in ("L", "R"):
             material = bpy.data.objects["head_iris_" + side].active_material
+            _bind_overlays(material.node_tree, overlays, menu, path, first)
             light = material.node_tree.nodes["V8_CrescentSpark"]
             follow(light.inputs["Strength"], "default_value", shine, menu, path, first)
         menu["v8_expression_count"] = len(offered)

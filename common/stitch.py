@@ -747,8 +747,9 @@ def braided(p: str, dark: str, light: str, n: int = 256) -> None:
 
 def sources(*files: str) -> str:
     """Painter cache key input: changing thread pigments also invalidates baked pictures."""
+    from . import fabric_paint
     out = repr(_THREADS)
-    for f in files:
+    for f in dict.fromkeys((*files, fabric_paint.__file__)):
         with open(f, encoding="utf8") as h:
             out += h.read()
     return out

@@ -11,7 +11,7 @@ from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.spatial import cKDTree
 
 from common.catmull import smooth_path
-from common.design import section, value, volumetric
+from common.design import section, value
 from common.kinds import Bools, F64
 from common.runtime import NATIVE
 
@@ -225,7 +225,7 @@ def clean_normals(rings: F64, ph: F64, z: F64) -> F64:
 def polish(ps: F64) -> F64:
     """Relax the front without moving the eyes, then inset the dome under the hair."""
     x: F64 = np.abs(ps[..., 0]) * 1000
-    eye_z = E + _eye_dy / 1000 if volumetric() else E
+    eye_z = E + _eye_dy / 1000
     z: F64 = (ps[..., 2] - eye_z) * 1000
     front = ss(0.0, -0.030, ps[..., 1])
     centre, radius, height = _head["polish_eye_mm"]
@@ -329,14 +329,14 @@ def vault(vertices: F64, h: Head) -> F64:
     r = np.sqrt(np.maximum(0., 1. - t*t))
     cap = ss(E + .018, E + .076, z)
     # The covered cranium keeps clearance under fitted hair. Only its back and top change.
-    clearance = _head["crown"][0] + (value("head_v8_watertight", "dome")[0] if volumetric() else 0.)
+    clearance = _head["crown"][0] + value("head_v8_watertight", "dome")[0]
     apex = Z1 - clearance - .0075
     probe = axis + (apex - axis) * t
-    width = max(w for _, w in W_) * (.95 if volumetric() else .982)
+    width = max(w for _, w in W_) * .95
     dome = np.sin(ph) * width * r
     front = np.cos(ph) > 0.
     arch = np.where(front, baseline - min(yf for _, yf in YF), max(yb for _, yb in YB) - baseline - .007)
-    arch *= .979 if volumetric() else 1.
+    arch *= .979
     horizon = baseline - arch * r * np.cos(ph)
     # The occipital bulge is broadest just above the ears. Give the nape a single tangent.
     lower = np.minimum((z-axis)/.086, 0.)
@@ -369,12 +369,10 @@ def vault(vertices: F64, h: Head) -> F64:
     return surface
 
 def geometry(h: Head) -> F64:
-    """Return the exact rest vertices supplied to the mesh builder in either portrait mode."""
-    if volumetric():
-        from common import head_v8_watertight
+    """Return the same closed rest surface used by the mesh builder."""
+    from common import head_v8_watertight
 
-        return head_v8_watertight.geometry(h)
-    return vault(polished_points(h), h)
+    return head_v8_watertight.geometry(h)
 
 class Neck(NamedTuple):
     points: F64
@@ -638,19 +636,10 @@ if NATIVE:
         skin = toon.toon("skin", "skin", tones=toon.Tones(term=toon.SKIN_EDGE))
         # ---- head
         h = head_data()
-        v = h.points
-        if volumetric():
-            from common import head_v8_watertight
+        from common import head_v8_watertight
 
-            o = head_v8_watertight.build(ctx, h, m)
-            v = np.asarray([vertex.co[:] for vertex in mesh(o).vertices], dtype=float)
-        else:
-            form = geometry(h)
-            o = ctx.mesh("head", form, h.faces, m, "head", h.uv, fine=0, outline=_head["outline"],
-                         thick_w=h.thick, normals="auto")
-            ghost(o)
-            set_normals(o, h.normals)
-            canvas(o, vault(h.points, h))
+        o = head_v8_watertight.build(ctx, h, m)
+        v = np.asarray([vertex.co[:] for vertex in mesh(o).vertices], dtype=float)
         o["face"] = 1
         # SDF is a front-facing painting. Blend towards actual curvature beyond the temples.
         dome = np.maximum(ss(-.021, .025, v[:, 1]), ss(E+.019, E+.072, v[:, 2]))
@@ -679,15 +668,9 @@ if NATIVE:
         )
         neck(ctx)
         ears(ctx)
-        if volumetric():
-            from common import face_v8
+        from common import face_v8
 
-            face_v8.build(ctx, head_obj=o)
-        else:
-            from common import lashes
-
-            front = lashes.Skin(uv=h.uv, normals=h.normals, rings=h.rings, around=h.around, heights=h.levels)
-            lashes.build(ctx, front)
+        face_v8.build(ctx, head_obj=o)
 
     def neck_mat() -> bpy.types.Material:
         """skin whose upper part always rests in the soft shade of the jaw (vertex group _lit), as on the sheet"""

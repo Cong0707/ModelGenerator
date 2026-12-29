@@ -108,17 +108,38 @@ if NATIVE:
         return project
 
 
-    def _seam(place, params):
-        span, centre, rise, tilt, ripple = params
+    def _seam(place, form, *, skew=0.):
+        """One projected closed ribbon for both the resting lip and all its targets."""
+        from common.expression_menu import rest_curve
         u, v = _U, 2.*_V - 1.
         a = np.abs(u)
-        z = centre + rise*(.79*u*u + .21*u**4) + tilt*u
-        z += ripple * (1. - u*u) * np.cos(2.*np.pi*u)
-        # A continuous line, heavier near each corner and tapered at the very tip.
-        base, gain = _MOTION["seam_width"]
+        x, z = rest_curve(u, form, skew)
+        base, gain = form.get("width", _MOTION["seam_width"])
+        if min(form["span"], base, base + gain) <= 0.:
+            raise ValueError("The lip requires a positive half-span and stroke width")
         depth, bevel = _MOTION["seam_relief"]
-        width = (base + gain*a) * (.10 + .90*_smooth(1., .90, a))
-        return place(span*u, z + .5*width*v, depth + bevel*width*(1. - v*v))
+        stroke = (base + gain*a) * (.10 + .90*_smooth(1., .90, a))
+        return place(x, z + .5*stroke*v, depth + bevel*stroke*(1. - v*v))
+
+
+    def _resting_lip(oral, place):
+        """Seat the mouth before Basis is created. Teeth and tongue stay behind the skin."""
+        from common.top_geo import apply_mm
+        if oral.data.shape_keys is not None:
+            raise ValueError("Resting lip must precede the oral shape keys")
+        params = section("expressions")
+        state = params["smile_rest" if params["default_smile"] else "calm_rest"]
+
+        def project(x, z, relief):
+            oral["v8_min_gap_mm"] = float(relief.min())
+            oral["v8_max_gap_mm"] = float(relief.max())
+            return place(x, z, relief)
+
+        target = _seam(project, _MOTION["rest_seam"], skew=state.get("mouth_skew", 0.))
+        if not np.isfinite(target).all():
+            raise ValueError("Non-finite resting lip coordinates")
+        # Ctx.finish created rest and rn already. Update both along with the mesh.
+        apply_mm(oral.data, target*1000.)
 
 
     def _aperture(place, name):
@@ -136,25 +157,32 @@ if NATIVE:
         # cross-section would turn the last few faces away in three-quarter view.
         pocket = place(span*u, lo + v*(hi - lo), .115 + .065*(2.*v - 1.)**2*dome**(2.*power))
 
-        # Round the dental arc into the corners rather than drawing a white bar
-        # across the aperture. Both inserts stop short of the actual lip contour.
+        def setback(at, channel, thickness, share):
+            # A small aperture cannot accommodate a full-size gingival margin.
+            # Scale each whole arc, not the individual columns or the inserts.
+            bottom, top = edges(at)
+            offset, arch = _MOTION[channel]
+            margin = offset + arch*u*u
+            available = share*(top-bottom) - thickness
+            if np.min(available) <= 0. or np.min(margin) <= 0.:
+                raise ValueError(f"Incompatible aperture and insert: {name} / {channel}")
+            return margin*min(1., float(np.min(available/margin)))
+
+        # Leave at least 12% clear between the complete dental and tongue curves.
         t = (.83 if lift > 3. else .67)*u
-        offset, arch = _MOTION["dental_arc"]
-        root = edges(t)[1] - offset - arch*u*u
-        z = root - opening*enamel*(1. - v)*dome
-        teeth = place(span*t, z, .335 + .075*dome**2*4.*v*(1. - v))
+        height = opening*enamel*dome
+        root = edges(t)[1] - setback(t, "dental_arc", height, .42)
+        teeth = place(span*t, root - height*(1. - v), .335 + .075*dome**2*4.*v*(1. - v))
 
         t = (.52 if lift > 3. else .70)*u
-        offset, arch = _MOTION["tongue_floor"]
-        floor = edges(t)[0] + offset + arch*u*u
-        z = floor + v*opening*tongue*dome**2.20
         # Leave a finite edge loop at the ends even on the narrow smile.
-        z += .10*v*(.18 + .82*dome)
-        tip = place(span*t, z, .34 + .11*dome**2.20*4.*v*(1. - v))
+        height = opening*tongue*dome**2.20 + .10*(.18 + .82*dome)
+        floor = edges(t)[0] + setback(t, "tongue_floor", height, .46)
+        tip = place(span*t, floor + v*height, .34 + .11*dome**2.20*4.*v*(1. - v))
         return pocket, teeth, tip
 
 
-    def _ink(mat, active, closed, control):
+    def _ink(mat, closed, control):
         """Follow the existing pocket UVs, never the camera-offset facial atlas."""
         nt = mat.node_tree
         shader = next(n for n in nt.nodes if n.type == "GROUP" and "Base" in n.inputs)
@@ -173,27 +201,19 @@ if NATIVE:
         paint = mix("V8 · inner mouth / closed seam")
         nt.links.new(depth, paint.inputs[6])
         nt.links.new(seam, paint.inputs[7])
-        paint.inputs[0].default_value = 0.
+        paint.inputs[0].default_value = closed[0]
         follow(paint.inputs[0], "default_value", closed, *control)
         tint = mix("V8 · oral shade")
         tint.blend_type = "MULTIPLY"
         tint.inputs[0].default_value = 1.
         tint.inputs[7].default_value = _MOTION["tint"]
         nt.links.new(paint.outputs[2], tint.inputs[6])
-        # At zero the original two shader colours pass through unchanged.
-        enabled = nt.nodes.new("ShaderNodeValue")
-        enabled.label = "V8 · oral relief"
-        enabled.outputs[0].default_value = 0.
-        follow(enabled.outputs[0], "default_value", active, *control)
+        # The resting ribbon has its own gradient on the actual geometry.
         for channel, node in (("Base", paint), ("Shade", tint)):
             socket = shader.inputs[channel]
             if socket.is_linked:
                 raise ValueError(f"Already driven: {mat.name}/{channel}")
-            blend = mix("V8 · " + channel)
-            blend.inputs[6].default_value = socket.default_value[:]
-            nt.links.new(enabled.outputs[0], blend.inputs[0])
-            nt.links.new(node.outputs[2], blend.inputs[7])
-            nt.links.new(blend.outputs[2], socket)
+            nt.links.new(node.outputs[2], socket)
 
 
     def bind(menu, path, first, offered):
@@ -207,8 +227,7 @@ if NATIVE:
                 raise ValueError(f"Unexpected V8 pocket grid: {part.name}")
 
         weights = {n: [pose.get(n, 0.) for pose, _ in poses] for n in (*_SEAMS, *_OPEN)}
-        active = [float(bool(pose)) for pose, _ in poses]
-        closed = [float(bool(pose.keys() & _SEAMS.keys())) for pose, _ in poses]
+        closed = [float(not any(pose.get(name, 0.) for name in _OPEN)) for pose, _ in poses]
         lifts = [lift for _, lift in poses]
         jaw = [sum(_OPEN[n][1] * pose.get(n, 0.) for n in _OPEN) / _OPEN[_JAW][1] for pose, _ in poses]
         raw = np.empty((len(head.data.vertices), 3), np.float32)
@@ -221,12 +240,14 @@ if NATIVE:
 
         project = _surface(head.data, p)
         rest = project(p)
+        _resting_lip(oral, rest)
         for name, params in _SEAMS.items():
             place = project(p + puff) if name == _PUFF else rest
-            morph(oral, "V8 Lip · " + name, _seam(place, params), weights[name], *control)
+            form = dict(zip(("span", "centre", "rise", "tilt", "ripple"), params, strict=True))
+            morph(oral, "V8 Lip · " + name, _seam(place, form), weights[name], *control)
         for name in _OPEN:
             i = weights[name].index(1.)
             place = project(p + jaw[i]*parting + lifts[i]*smile)
             for obj, coords in zip((oral, teeth, tongue), _aperture(place, name), strict=True):
                 morph(obj, "V8 Mouth · " + name, coords, weights[name], *control)
-        _ink(oral.active_material, active, closed, control)
+        _ink(oral.active_material, closed, control)

@@ -228,13 +228,152 @@ def bald_views(scene, folder):
     return shots
 
 
+def garment_views(scene, folder, profile):
+    """Open a saved outfit once. Use level views, then examine the fabric alone."""
+    import bpy
+    from mathutils import Vector
+    if scene.get("profile") != profile or not scene.get("layer_outer"):
+        raise ValueError("服装工艺摄影需要本次已保存的常服工程")
+    group = scene.collection.children
+    shell = group[scene["layer_outer"]]
+    shorts = scene.objects["basic_shorts"]
+    rig = shorts.parent
+    hip = rig.matrix_world @ rig.pose.bones["thigh.L"].head
+    knee = rig.matrix_world @ rig.pose.bones["shin.L"].head
+    scale = (hip - knee).length
+    # Waist through knees, no under-skirt camera. Retain the authored display pose.
+    centre = (0., .0, hip.z - .21*scale)
+    size = 1.85*scale
+    views = ((0., "正面"), (38., "前斜"), (90., "侧面"))
+    shots = {}
+    def snap(key, title, focus, span, yaw, pitch=0.):
+        view = photo(scene, folder, key, tuple(focus), span, yaw, pitch, pixels=(920, 920), samples=24)
+        shots[key] = dict(title=title, **view)
+    for j, (yaw, text) in enumerate(views):
+        snap(f"out{j}", "外装 · " + text, centre, size, yaw)
+    shell.hide_render = True
+    bpy.context.view_layer.update()
+    for j, (yaw, text) in enumerate(((0., "正面"), (155., "后斜"), (90., "侧面"))):
+        snap(f"base{j}", "运动层 · " + text, centre, size, yaw)
+    # No low camera until the only renderable geometry is the real folded garment.
+    for ob in scene.objects:
+        if ob != shorts and ob.type not in {"CAMERA", "LIGHT", "ARMATURE"}:
+            ob.hide_render = True
+    bpy.context.view_layer.update()
+    if shorts.hide_render or any(not ob.hide_render and ob != shorts and
+                                 ob.type not in {"CAMERA", "LIGHT", "ARMATURE"} for ob in scene.objects):
+        raise RuntimeError("裤片独立摄影未能隔离服装")
+
+    # This process loads the saved file, never the authoring package. The folded
+    # bridge joins vertex i on the outer panel to i + half on its lining.
+    import numpy as np
+    half, extra = divmod(len(shorts.data.vertices), 2)
+    links = {}
+    for face in shorts.data.polygons:
+        if face.material_index != 1:
+            continue
+        outside = [i for i in face.vertices if i < half]
+        inside = [i-half for i in face.vertices if i >= half]
+        if extra or len(outside) != 2 or sorted(outside) != sorted(inside):
+            raise ValueError("裤片折返面缺少成对内外片")
+        a, b = outside
+        links.setdefault(a, set()).add(b)
+        links.setdefault(b, set()).add(a)
+    if any(len(neighbours) != 2 for neighbours in links.values()):
+        raise ValueError("裤片包边有断点或分支")
+    loops = []
+    while links:
+        start = min(links)
+        ring = [start]
+        nxt = min(links.pop(start))
+        while nxt != start:
+            neighbours = links.pop(nxt)
+            neighbours.remove(ring[-1])
+            ring.append(nxt)
+            nxt = neighbours.pop()
+        loops.append(ring)
+    if len(loops) != 3:
+        raise ValueError(f"裤片需要一个腰口和两个独立裤口，实测 {len(loops)} 个闭环")
+
+    def centre_of(ring, axis):
+        return sum(shorts.data.vertices[i].co[axis] for i in ring) / len(ring)
+    loops.remove(max(loops, key=lambda ring: centre_of(ring, 2)))
+    loops.sort(key=lambda ring: centre_of(ring, 0), reverse=True)  # +X is anatomical left.
+
+    def measure(points, ring):
+        centre = points.mean(axis=0)
+        _, singular, basis = np.linalg.svd(points-centre, full_matrices=False)
+        if singular[1] < 1e-7:
+            raise ValueError("裤口平面退化")
+        flat = (points-centre) @ basis[:2].T
+        after = np.roll(flat, -1, axis=0)
+        edges = after-flat
+        lengths = np.linalg.norm(edges, axis=1)
+        if np.any(lengths < 1e-7):
+            raise ValueError("裤口出现重合顶点")
+        unit = edges / lengths[:, None]
+        previous = np.roll(unit, 1, axis=0)
+        dot = (previous*unit).sum(axis=1)
+        cross = previous[:, 0]*unit[:, 1] - previous[:, 1]*unit[:, 0]
+        turns = np.degrees(np.arctan2(cross, dot))
+        signed = (flat[:, 0]*after[:, 1] - flat[:, 1]*after[:, 0]).sum() / 2.
+        turns *= np.sign(signed)
+        # Include a dense half-turn for concave contours, not just adjacent-edge normals.
+        angle = np.arange(720)*np.pi/720.
+        directions = np.vstack((np.column_stack((-unit[:, 1], unit[:, 0])),
+                                np.column_stack((np.cos(angle), np.sin(angle)))))
+        short = np.ptp(flat @ directions.T, axis=0).min()
+        long = np.linalg.norm(flat[:, None]-flat, axis=2).max()
+        peak = int(np.abs(turns).argmax())
+        return dict(count=len(ring), vertex_ids=ring, centre_mm=centre.tolist(),
+                    plane_basis=basis.tolist(), outline_mm=flat.tolist(),
+                    plane_rms_mm=float(singular[2]/math.sqrt(len(ring))),
+                    circularity=float(4.*math.pi*abs(signed)/lengths.sum()**2),
+                    long_mm=float(long), short_mm=float(short), long_over_short=float(long/short),
+                    max_turn_deg=float(abs(turns[peak])), max_turn_vertex=ring[peak],
+                    min_signed_turn_deg=float(turns.min()), turns_deg=turns.tolist())
+
+    # Keep the armature and the active shape keys, but remove tessellation and
+    # ink from the evaluation only while reading the original boundary indices.
+    disabled = [m for m in shorts.modifiers if m.show_viewport and m.type != "ARMATURE"]
+    try:
+        for mod in disabled:
+            mod.show_viewport = False
+        bpy.context.view_layer.update()
+        obj = shorts.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        if len(obj.data.vertices) != 2*half:
+            raise ValueError("求值后的裤片没有保留控制笼点序")
+        cuffs = {}
+        for side, ring in zip("LR", loops, strict=True):
+            points = [tuple(obj.matrix_world @ obj.data.vertices[i].co) for i in ring]
+            cuffs[side] = measure(np.asarray(points)*1000., ring)
+    finally:
+        for mod in disabled:
+            mod.show_viewport = True
+        bpy.context.view_layer.update()
+    obj = shorts.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+    focus = sum(corners, Vector((0., 0., 0.))) / len(corners)
+    span = max(max(p[k] for p in corners) - min(p[k] for p in corners) for k in (0, 2))*1.28
+    fabric = ((0., 0., "前片"), (180., 0., "后片"), (28., -28., "折返与拼接"),
+              (0., -90., "正底视"), (24., -66., "深斜底视"), (70., -53., "侧斜底视"))
+    for i, (yaw, pitch, title) in enumerate(fabric):
+        key = f"cloth{i}"
+        snap(key, "独立裤片 · " + title, focus, span, yaw, pitch)
+        shots[key].update(only=shorts.name, yaw_deg=yaw, elevation_deg=pitch)
+    return dict(source=Path(bpy.data.filepath).name, shots=shots, hidden_collection=shell.name,
+                garment=shorts.name, version=bpy.app.version_string, engine=scene.render.engine,
+                cuffs=cuffs, cuff_method="姿态求值、未细分外片折边闭环；世界毫米；最小二乘平面投影；"
+                "圆度 4πA/P²；相邻边转角，负值为内凹；最小投影宽度每 0.25° 及各边法线取样")
+
+
 def main():
     import bpy
     if not bpy.app.background or bpy.context.preferences.filepaths.use_scripts_auto_execute:
         raise RuntimeError("只允许隔离的后台摄影")
     kind,x,y,z,span,u,v,w,width,expressions=sys.argv[sys.argv.index("--")+1:]
     name=os.environ["MODELGEN_PROFILE"]
-    if kind not in ("renders","reference","inside","head_views") or not name.isidentifier():
+    if kind not in ("renders","reference","inside","head_views","garment_views") or not name.isidentifier():
         raise ValueError("输出位置无效")
     take=os.environ.get("MODELGEN_TAKE", "")
     if take and (not take.isidentifier() or take.startswith("_")):
@@ -247,6 +386,10 @@ def main():
     bpy.context.view_layer.update()
     full=(float(x),float(y),float(z))
     face=(float(u),float(v),float(w))
+    if kind == "garment_views":
+        record = garment_views(scene, folder, name)
+        (folder / "photographs.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf8")
+        return
     notes = {}
     if kind == "inside":
         # This process only opens the saved full outfit. No recipe, fitting or pose code is loaded.
@@ -270,6 +413,7 @@ def main():
         if kind != "inside":
             photos.append(photo(scene,folder,"portrait",face,float(width),pixels=(1080,1080),samples=40))
             photos.append(photo(scene,folder,"portrait_side",face,float(width),66,0,pixels=(960,960),samples=32))
+            photos.append(photo(scene,folder,"portrait_quarter",face,float(width),34,0,pixels=(960,960),samples=32))
     expressions=contact_sheet(scene,folder,face,float(width)) if int(expressions) else []
     metadata=dict(source=Path(bpy.data.filepath).name,role=kind,camera=photos,expressions=expressions,
                   version=bpy.app.version_string,engine=scene.render.engine,auto_run=False,**notes)

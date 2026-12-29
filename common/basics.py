@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from scipy.spatial import cKDTree
 
-from common import body, design, kinds, mesh_io, pelvis, rig, toon, top_cloth, top_geo
+from common import body, design, kinds, mesh_io, pelvis, rig, toon, top_geo
 
 F64 = kinds.F64
 Ints = kinds.Ints
@@ -95,15 +95,52 @@ class _Pattern:
         loops = np.concatenate((uv, uv[:, ::-1] + (0., .51), edge_uv)).reshape(-1, 2)
         colors = design.section("basics")
         base = "bottom" if split else "top"
-        mat = toon.toon("basic_" + fabric, colors.get(fabric, colors[base]),
-                        colors.get(fabric + "_shadow", colors[base + "_shadow"]),
-                        tones=toon.CLOTH, rim=.40, rim_depth=.009)
+        pair = (colors.get(fabric, colors[base]), colors.get(fabric + "_shadow", colors[base + "_shadow"]))
+        if full and design.section("flat"):
+            from .illustration import fabric as painted
+            mat = painted("basic_" + fabric, "skirt" if split else "top", pair, rim=.40, rim_depth=.009)
+        else:
+            mat = toon.toon("basic_" + fabric, *pair, tones=toon.CLOTH, rim=.40, rim_depth=.009)
         turn = toon.toon("basic_turn", colors["piping"], colors["piping_shadow"], tones=toon.CLOTH, rim=.25)
         slots = np.r_[np.zeros(2 * len(f), int), np.ones(len(rim), int)]
         ink = colors["line"] if split else colors.get("line_light", colors["line"])
         mesh = top_geo.Mesh()
-        mesh.add(np.vstack((outer, inner)), faces, weights, loops, slots)
-        mesh.out(ctx, name, [mat, turn], outline=.0014 if full else .0008, line=ink, fine=1)
+        tone = None
+        if split:
+            # The seam stays visible as a narrow fabric rib rather than a black
+            # inverted hull through the fold. Material is still opaque on both plies.
+            width = np.clip(np.ptp(p[:, 2]) * .045, .004, .008)
+            cuff = top_geo.ss(p[:, 2].max()-.035, p[:, 2].max()-.086, p[:, 2])
+            bound = cuff * top_geo.ss(width+.0007, width-.0007, dist)
+            edge = bound[f].mean(axis=1) > .5
+            slots[:len(f)][edge] = 2
+            mat_rib = toon.toon("basic_" + fabric + "_rib", colors.get(fabric, colors[base]),
+                                colors.get(fabric + "_shadow", colors[base + "_shadow"]),
+                                tones=toon.CLOTH, rim=.19, rim_depth=.003)
+            # Derive the fold tone from the active swatch, never a fixed character colour.
+            sockets = mat_rib.node_tree.nodes["TOON"].inputs
+            for key in ("Base", "Shade"):
+                src = np.array(sockets[key].default_value)
+                src[:3] *= .79
+                sockets[key].default_value = tuple(src)
+            for textile in (mat, mat_rib):
+                shader = textile.node_tree.nodes["TOON"].inputs
+                shader["HalfSoft"].default_value = .14
+                # Softer tonal transitions on the two layers of the matte knit kit.
+                if design.current().get("everyday"):
+                    shader["Soft"].default_value = .41
+                    shader["HalfSoft"].default_value = .35
+                    shader["Hug"].default_value = .15
+                    shader["CastScale"].default_value *= .56
+                    shader["Shade"].default_value = tuple(
+                        .70*np.array(shader["Shade"].default_value) + .30*np.array(shader["Base"].default_value))
+                shader["Contact"].default_value *= .58
+                shader["DeepScale"].default_value *= .62
+            x = np.abs(p[:, 0])
+            tone = np.tile(.32 + .68 * top_geo.ss(.002, .026, x), 2)
+        mesh.add(np.vstack((outer, inner)), faces, weights, loops, slots, ts=tone)
+        mats = [mat, turn, mat_rib] if split else [mat, turn]
+        mesh.out(ctx, name, mats, outline=.0014 if full else .0008, line=ink, fine=1, taper=split)
 
 
 def _adjacent(values: F64, edges: Ints) -> F64:
@@ -117,7 +154,7 @@ def _adjacent(values: F64, edges: Ints) -> F64:
 def _ease(p: F64, normal: F64, dist: F64, split: bool, full: bool) -> tuple[F64, F64, float]:
     x, _, z = p.T
     thickness = .00115 if full else .00072
-    lip = top_cloth.lip(dist, .007, .00065 if full else .00036, soft=.003)
+    lip = top_geo.lip(dist, .007, .00065 if full else .00036, soft=.003)
     if full:
         room = np.full(len(p), float(body.cloth_offset(.0025)))
         if split:
@@ -134,10 +171,18 @@ def _ease(p: F64, normal: F64, dist: F64, split: bool, full: bool) -> tuple[F64,
     else:
         room = np.full(len(p), .0033 if design.current()["foundation"] else .0024)
     if split:
-        room += top_cloth.lip(z.max() - z, .029, .00085 if full else .00044, soft=.005)
+        room += top_geo.lip(z.max() - z, .029, .00085 if full else .00044, soft=.005)
         # The saddle drops vertically. Only opposing medial walls share the tight inter-leg gap.
         facing = top_geo.ss(.025, .007, np.abs(x)) * top_geo.ss(.04, .78, -np.sign(x) * normal[:, 0])
         room += ((.0045 if full else .00195) - room) * facing
+        # A turned edge with a soft binding and shallow stitch groove. Keep the
+        # two confronting returns slim where the inside leg changes direction.
+        width = np.clip((z.max()-z.min()) * .045, .004, .008)
+        cuff = top_geo.ss(z.max()-.035, z.max()-.086, z)
+        roll = .00076 * np.exp(-((dist - .38*width)/(.48*width))**2)
+        turn = .00044 * np.exp(-((dist - width)/(.15*width))**2)
+        room += cuff * (roll - turn) * (1. - .73 * facing)
+        lip += cuff * .00045 * top_geo.ss(.56*width, 0., dist)
         lip *= 1. - .58 * facing
         inward = x * normal[:, 0] < 0.
         normal[inward, 0] *= np.tanh(np.abs(x[inward]) / .006)
@@ -260,7 +305,11 @@ def _sleeve(skin: rig.Skin, opening: F64) -> F64:
     medial = top_geo.ss(.38, .96, -np.cos(cols * top_geo.TAU / 36.))
     under = p + (opening - p) * np.maximum(0., 1. - t / .54)[..., None]**2
     p += (opening - p[0]) * (1. - top_geo.ss(0., .58, t))[..., None]
-    return p + (under - p) * medial[:, None]
+    piece = p + (under - p) * medial[:, None]
+    if diameter := design.section("flat_cut").get("sleeve_diameter"):
+        from .illustration import sleeve
+        return sleeve(piece, t, diameter)
+    return piece
 
 
 def _shirt(ctx: rig.Ctx, lower: rig.Skin, chest: rig.Skin, arms: list[rig.Skin], full: bool, cut: dict) -> None:
@@ -352,23 +401,21 @@ def _shirt(ctx: rig.Ctx, lower: rig.Skin, chest: rig.Skin, arms: list[rig.Skin],
         pattern.finish(ctx, "basic_tank", "top", skins)
 
 
-def _up_to_cuffs(faces: Ints, points: F64, waist: Ints, legs: dict, hem: float) -> kinds.Bools:
-    """Stop on two complete leg rings, never slice through the saddle by world Z."""
-    closed = np.zeros(len(points), bool)
-    for side in ("L", "R"):
-        # Keep at least three independent courses below the branch, including the turn-under.
-        ring = min(legs[side][3:], key=lambda ids: abs(points[ids[0], 2] - hem))
-        closed[ring] = True
-    # Walk from the waist so intermediate poles in the quad reductions stay connected.
-    reached = np.zeros(len(points), bool)
-    reached[waist] = True
-    while True:
-        keep = reached[faces].any(axis=1)
-        count = reached.sum()
-        reached[faces[keep]] = True
-        reached[closed] = False
-        if reached.sum() == count:
-            return keep
+def _cuff_rows(thigh: F64, hem: float) -> F64:
+    """Cut around each column, from the curved folded edge up to the socket seam."""
+    a = np.arange(thigh.shape[1]) * top_geo.TAU / thigh.shape[1]
+    outside, rear = np.cos(a), np.sin(a)
+    # Higher over the outer seam, a little longer over the rear leg; soften the
+    # low point on the inner track rather than stretching one long terminal quad.
+    rise = min(.011, .32 * (thigh[-1, 0, 2] - hem))
+    low = hem + rise * (.80*outside - .35*rear - .32*rear**2 + .18*outside*rear)
+    support = np.array([0., .0014, .0035, .0058, .0074, .0088, .0104, .013])[:, None]
+    remain = thigh[-1, 0, 2] - low
+    scale = np.minimum(1., .42*remain / support[-1, 0])
+    band = low + support*scale
+    count = max(5, int((remain.max() - support[-1, 0])/.007))
+    grid = np.vstack((band[:-1], np.linspace(band[-1], low + remain, count+1)[:-1]))
+    return _levels(thigh, grid)
 
 
 def _shorts(ctx: rig.Ctx, lower: rig.Skin, seat: rig.Skin, legs: list[rig.Skin], full: bool, cut: dict) -> None:
@@ -380,39 +427,99 @@ def _shorts(ctx: rig.Ctx, lower: rig.Skin, seat: rig.Skin, legs: list[rig.Skin],
     base = float(torso[0, 0, 2])
     waist = cut.get("waist", design.value("body", "navel")["centre"] - (.021 if full else .036))
     hem = cut.get("leg_hem", base - (.205 if full else .145))
-    # Start with an independent copy of the actual, continuous hip-to-thigh bridge.
-    # Use the same edge and UV order even where the skin changes ring resolution.
     high = hem >= thighs[0][-1, 0, 2] - .002
+    seam = -1
+    cuffs = {}
     if high:
-        keep = _up_to_cuffs(faces, hp, trunk[0], branches, hem)
-        faces, uv = faces[keep], uv[keep]
+        for key, thigh in zip(("L", "R"), thighs, strict=True):
+            seam, cuffs[key] = pelvis.cuff_tracks(hp, branches[key], hem, thigh)
+        # Keep the entire saddle, then join each rounded opening as one strip.
+        keep = np.zeros(len(hp), dtype=bool)
+        keep[np.concatenate(trunk)] = True
+        for branch in branches.values():
+            keep[np.concatenate(branch[:seam+1])] = True
+        include = keep[faces].all(axis=1)
+        faces, uv = faces[include], uv[include]
     used = np.unique(faces)
-    ids = np.empty(len(hp), int)
+    ids = np.full(len(hp), -1, int)
     ids[used] = pattern.add(hp[used])
     pattern.faces.append(ids[faces])
     pattern.uv.append(uv * (1., .39) + (0., .29))
 
-    # Keep the original trunk columns (back first) and share the whole hip seam.
     band = waist + .0035 * np.cos(top_geo.TAU * np.arange(192) / 192.)
     rows = torso[(torso[:, 0, 2] > base) & (torso[:, 0, 2] < band.min() - .006)]
     edge = _levels(torso, np.stack((band - .0035, band)))
     belt = np.vstack((ids[trunk[0]], pattern.add(rows), pattern.add(edge)))
     pattern.panel(belt, (0., .70, 1., .30))
 
-    if not high:
-        for side, (key, thigh) in enumerate(zip(("L", "R"), thighs, strict=True)):
-            # A shallow rise over the outside seam, with two support courses at each cuff.
-            rise = min(.004, .28 * (thigh[-1, 0, 2] - hem))
-            cuff = hem + rise * np.cos(top_geo.TAU * np.arange(36) / 36.)
-            edge = _levels(thigh, np.stack((cuff, cuff + rise)))
-            rows = thigh[:-1][thigh[:-1, 0, 2] > cuff.max() + rise + .002]
-            grid = np.vstack((pattern.add(edge), pattern.add(rows), ids[branches[key][-1]]))
-            pattern.panel(grid, (side * .5, 0., .49, .27), reverse=side == 1)
+    for side, (key, thigh) in enumerate(zip(("L", "R"), thighs, strict=True)):
+        cuff = cuffs[key] if high else _cuff_rows(thigh, hem)
+        grid = np.vstack((pattern.add(cuff), ids[branches[key][seam]]))
+        pattern.panel(grid, (side * .5, 0., .49, .27), reverse=side == 1)
     skins = [lower, seat, *legs]
     if full:
         pattern.finish(ctx, "basic_outer_shorts", "shorts", skins, ("basic_shorts",), saddle=hp[saddle])
     else:
         pattern.finish(ctx, "basic_shorts", "bottom", skins, saddle=hp[saddle])
+
+
+def _clear_layers(ctx: rig.Ctx, legs: list[rig.Skin], cut: dict) -> None:
+    """Fit nearby lining and recessed mounts to the actual sewn ply before binding.
+    Only the neighbouring pieces listed in the clothing pattern receive this offset.
+    """
+    panels = cut.get("clearance", ())
+    if not panels:
+        return
+    parts = {ob.name: ob for ob in ctx.objs}
+    mesh = parts["basic_shorts"].data
+    shell = mesh_io.positions(mesh)
+    count = len(shell)//2
+    triangles = mesh_io.triangles(mesh)
+    tree = mesh_io.surface_tree(shell[:count], triangles[(triangles < count).all(axis=1)])
+    lo, hi = shell[:, 2].min(), shell[:, 2].max()
+    for label, zone, gap in panels:
+        if zone not in ("L", "R", "front", "back") or gap < 0.:
+            raise ValueError("贴合分区或间距无效：" + label)
+        obj = parts[label]
+        before = mesh_io.positions(obj.data)
+        p = before.copy()
+        if zone in ("L", "R"):
+            # A gathered lining needs its own leg centre. Never expand towards
+            # the opposite thigh or use the full waist as a radial origin.
+            section = mesh_io.positions(legs[int(zone == "R")].o.data)[:44*36].reshape(44, 36, 3)
+            axis = section.mean(axis=1)
+            select = np.flatnonzero(p[:, 2] > lo-.078)
+            centre = np.column_stack([np.interp(p[select, 2], axis[:, 2], col) for col in axis.T])
+            centre[:, 2] = p[select, 2]
+            rays = top_geo.unit(p[select] - centre)
+            # At the inner wall keep space between the two linings.
+            for i, start, ray in zip(select, centre, rays, strict=True):
+                z = start[2]
+                start[2] = max(z, lo+.033)
+                hit, _, _, length = tree.ray_cast(start.tolist(), ray.tolist(), .125)
+                if hit is None:
+                    continue
+                radius = np.linalg.norm(p[i, :2] - start[:2])
+                scale = top_geo.ss(lo-.078, lo-.004, z)
+                p[i] += scale * (length + gap - radius) * ray
+        else:
+            # Front and back panels lift as a unit: do not crush their double
+            # thickness by projecting both sides onto the same envelope.
+            sign = 1. if zone == "back" else -1.
+            x, y, z = p.T
+            band = top_geo.ss(lo-.018, lo+.003, z)*top_geo.ss(hi+.025, hi-.004, z)
+            band *= top_geo.ss(.023, .049, sign*y)*top_geo.ss(.135, .091, sign*y)
+            band *= top_geo.ss(.110, .073, np.abs(x))
+            margin = 0.
+            for i in np.flatnonzero(band > .25):
+                start = (x[i], sign*.24, float(np.clip(z[i], lo+.010, hi-.009)))
+                hit, _, _, _ = tree.ray_cast(start, (0., -sign, 0.), .24)
+                if hit is not None:
+                    margin = max(margin, (sign*(hit[1] - y[i]) + gap)/band[i])
+            y += sign * band * min(.014, margin)
+        delta = 1000.*(p - before)
+        top_geo.remap_mm(obj, lambda v: v + delta, tolerance=1e-5)
+        print("LAYER_EASE_MM", label, round(float(np.linalg.norm(delta, axis=1).max()), 3), flush=True)
 
 
 def build(ctx: rig.Ctx, outfit: str) -> None:
@@ -427,4 +534,5 @@ def build(ctx: rig.Ctx, outfit: str) -> None:
     full = outfit == "full"
     cut = {} if full or design.current()["foundation"] else design.section("basics").get("cut", {})
     _shorts(ctx, lower, parts[pelvis.NAME], legs, full, cut)
+    _clear_layers(ctx, legs, cut)
     _shirt(ctx, lower, parts[names["torso"]], arms, full, cut)

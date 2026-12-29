@@ -23,12 +23,11 @@ def verify_tiles(folder: Path, start: int, count: int):
                 im.verify()
 
 
-def bake(artist, states, pixels, start, initial, job_options=None):
-    """The supplied artist owns its state representation, base texture and mouth policy."""
+def bake(artist, states, pixels, start, initial):
+    """Only makeup and glow live here. The fitted mouth belongs to the rigged geometry."""
     if not states or pixels<1 or start<1001:
         raise ValueError("无效图集参数")
-    options = dict(job_options or {})
-    identity = ([artist.signature(s) for s in states], artist.version(), pixels, start, sorted(options.items()))
+    identity = ([artist.signature(s) for s in states], artist.version(), pixels, start)
     key = sha256(repr(identity).encode()).hexdigest()[:20]
     root = Path(artist.TEX) / "expressions"
     folder = root / key
@@ -43,7 +42,7 @@ def bake(artist, states, pixels, start, initial, job_options=None):
             shutil.copyfile(source,tmp/f"{channel}.{start}.png")
         for i,state in enumerate(states[1:],start+1):
             paths = [str(tmp/f"{channel}.{i}.png") for channel in CHANNELS]
-            artist.bake_one(artist.Job(state,pixels,None,*paths,**options))
+            artist.bake_one(artist.Job(state,pixels,None,*paths))
         verify_tiles(tmp,start,len(states))
         try:
             tmp.rename(folder)

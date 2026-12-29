@@ -131,7 +131,8 @@ if NATIVE:
                 # Keep the painted taper and slight flare of the temporal brush.
                 rows = z.reshape(2, face.BAND_ROWS, -1)
                 height = (rows - rows[:, :1, :]).reshape(-1)
-                z = _seam(t, pose) + .52*height - _MOTION["eyeline_drop"]*(1. - np.minimum(1., t*t))
+                scale = _MOTION.get("closed_band_scale", .52)
+                z = _seam(t, pose) + scale*height - _MOTION["eyeline_drop"]*(1. - np.minimum(1., t*t))
             else:
                 z = z + upper
         elif kind == "lowerline":
@@ -157,16 +158,25 @@ if NATIVE:
         else:
             # Tuft centres (not their outstretched tips) ride the lash roots.
             is_lower = kind.startswith("lower_")
-            bases = face._tuft_positions(is_lower)
-            centre = bases[int(kind.rsplit("_", 1)[1]) - 1]
+            index = int(kind.rsplit("_", 1)[1])-1
+            centre = face._tuft_positions(is_lower)[index]
             if shut:
-                bottom, top = _bounds(centre)
                 if is_lower:
+                    bottom, _ = _bounds(centre)
                     z = _seam(t, pose) + .88*(z - bottom)
                 else:
-                    brush = .001*face._BRUSH(centre)
-                    root = face._lash_root(top, centre) + face._LASH["tuft_height"]*brush
-                    z = _seam(t, pose) + .35*brush + .56*(z - root)
+                    _, root, brush = face._tuft_root(index, face._upper_profile())
+                    row = face._LASH["upper_tufts_mm"][index]
+                    lift = .56*(z-root)
+                    if len(row) > 6:
+                        # A comb can fan down on closure. Reuse exactly the same
+                        # swept cross-sections, including their sewn back faces.
+                        dx, dz = row[6]
+                        tx, tz, _, _ = face._tuft_curve(centre, dx*.001, dz*.001, row[3]*.001, 1)
+                        x = side*np.r_[tx.ravel(), tx.ravel()]
+                        t = (side*x - face.LID_X) / face.EYE_HALF
+                        lift = np.r_[tz.ravel(), tz.ravel()]
+                    z = _seam(t, pose) + .35*brush + lift
             else:
                 z = z + _travel(centre, pose)[0 if is_lower else 1]
         return np.column_stack((x, skin(x, z) - gap, z))

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from itertools import pairwise
 import math
 import os
 from typing import TYPE_CHECKING, Final
@@ -11,18 +10,20 @@ from common.top_geo import dark
 from common.bl import mesh
 from common.kinds import F64, Row
 from common.paths import ROOT
+# Keep the part primitives available to bow, hair and skirt through their existing imports.
+from common.petal import (
+    BladeProfile, Part as Part, basis as basis, bead as bead, bead_ring, joined as joined,
+    lathe as lathe, outward as outward, place as place, plate, polar_dome, turned_back, wire as wire,
+)
 
 from PIL import Image
 import numpy as np
-from scipy.interpolate import CubicSpline, PchipInterpolator
 
 if TYPE_CHECKING:
-    from common.rig import Ctx, Faces, Weights
+    from common.rig import Ctx, Weights
 
     import bpy
 
-# points, faces, uv per corner of every face
-type Part = tuple[F64, Faces, F64]
 type Stops = Sequence[tuple[float, str]]
 
 TEX: Final[str] = ROOT + "/tex/hair"
@@ -163,18 +164,6 @@ def dome_tex() -> str:
     return _save(f"dome_{VER}.png", cs)
 
 # ---------------------------------------------------------------- geometry
-def basis(normal: Row, up: Row = (0, 0, 1)) -> tuple[F64, F64, F64]:
-    """right, up, normal (orthonormal, right-handed) of an ornament that looks along `normal`"""
-    n: F64 = np.array(normal, float)
-    n /= np.linalg.norm(n)
-    u: F64 = np.asarray(up, float)
-    u = u - n * u.dot(n)
-    if np.linalg.norm(u) < 1e-5:
-        u = np.array([1.0, 0, 0])
-        u = u - n * u.dot(n)
-    u /= np.linalg.norm(u)
-    return np.cross(u, n), u, n
-
 def const_weights(weights: str | list[tuple[str, float]], vs: F64) -> str | Weights:
     """the same bone, or the same blend [(bone, w), ...], for the whole piece"""
     if isinstance(weights, str):
@@ -189,26 +178,12 @@ PS: Final[F64] = np.array([-1, -0.72, -0.36, 0, 0.36, 0.72, 1.0])
 # section points across the upper side and back along the underside, which has to follow the cup of the petal
 PB: Final[F64] = np.array([0.62, 0, -0.62])
 
-def outward(vs: F64, fs: Sequence[Sequence[int]], uv: F64) -> Part:
-    """make a closed part's winding point outwards (signed volume) and keep its per-loop uv in step"""
-    c = vs.mean(0)
-    vol = 0.0
-    for f in fs:
-        a: F64 = vs[f[0]] - c
-        for i in range(1, len(f) - 1):
-            b: F64 = vs[f[i]] - c
-            d: F64 = vs[f[i + 1]] - c
-            vol += a.dot(np.cross(b, d))
-    if vol >= 0:
-        return vs, [tuple(f) for f in fs], uv
-    gs: Faces = []
-    ws: list[F64] = []
-    n = 0
-    for f in fs:
-        gs.append(tuple(f[::-1]))
-        ws.append(uv[n : n + len(f)][::-1])
-        n += len(f)
-    return vs, gs, np.concatenate(ws)
+# The same half-width stations drive the painted enamel and the solid.
+BLADE: Final = BladeProfile(
+    stations=PT, widths=PW, top=PS, underside=PB,
+    cup_power=1.7, cup_fade=(0.22, 0.10), groove=(0.09, 0.14), wall_fade=(0.3, 0.25),
+    top_half_u=0.375, back_u=(0.875, 0.10), root_uv=(0.9, 0.01),
+)
 
 def petal(
     l0: float,
@@ -227,82 +202,9 @@ def petal(
     half width, height scales cup and thickness. Returns the part (vertices, faces, uv per loop) and its edge as a
     polyline (k,3) for the gold wire"""
     t = np.linspace(0, 1, max(n, 13)) ** 0.92
-    n = len(t)
-    wn: F64 = PchipInterpolator(PT, PW)(t)
-    w = width * wn
-    r = l0 + (l1 - l0) * t
-    zz = (1 - t) ** 2 * z[0] + 2 * t * (1 - t) * (2 * z[1] - 0.5 * (z[0] + z[2])) + t * t * z[2]
-    ss: F64 = np.r_[PS, PB]
-    nu = len(PS)
-    m = len(ss)
-    vs: list[F64] = []
-    uv: list[tuple[float, float]] = []
-    fs: Faces = []
-    c, s = math.cos(roll), math.sin(roll)
-
-    def up(x: F64, q: float) -> F64:
-        return (
-            height
-            * (cup * np.abs(x) ** 1.7 * min(1.0, (1 - q) / 0.22 + 0.10) - 0.09 * np.exp(-((x / 0.14) ** 2)) * (1 - q))
-            * (w.max() / max(width, 1e-9))
-        )
-
-    left: list[F64] = []
-    right: list[F64] = []
-    for i in range(n - 1):
-        x = ss * w[i]
-        y = up(ss, t[i]) - np.r_[np.zeros(nu), np.full(len(PB), th * height * min(1.0, (1 - t[i]) / 0.3 + 0.25))]
-        q = np.stack([np.full(m, r[i]), x * c - y * s + bend * t[i] ** 2, zz[i] + x * s + y * c], 1)
-        vs.append(q)
-        left.append(q[0])
-        right.append(q[6])
-    vs.append(np.array([[r[-1], bend, zz[-1] + up(np.zeros(1), 1.0)[0]]]))
-    tip = (n - 1) * m
-
-    # texture coordinates lie flat on the petal: nothing is squeezed towards the tip
-    def pu(i: int, k: int, below: bool) -> float:
-        return 0.875 - 0.10 * ss[k] * wn[i] if below else 0.375 * (1 + ss[k] * wn[i])
-
-    for i in range(n - 2):
-        for k in range(m):
-            k1 = (k + 1) % m
-            fs.append((i * m + k, i * m + k1, (i + 1) * m + k1, (i + 1) * m + k))
-            b = k >= nu - 1
-            uv += [(pu(i, k, b), t[i]), (pu(i, k1, b), t[i])]
-            uv += [(pu(i + 1, k1, b), t[i + 1]), (pu(i + 1, k, b), t[i + 1])]
-    for k in range(m):
-        k1 = (k + 1) % m
-        b = k >= nu - 1
-        fs.append(((n - 2) * m + k, (n - 2) * m + k1, tip))
-        uv += [(pu(n - 2, k, b), t[n - 2]), (pu(n - 2, k1, b), t[n - 2]), (0.875 if b else 0.375, 1.0)]
-    fs.append(tuple(range(m))[::-1])
-    uv += [(0.9, 0.01)] * m
-    out = outward(np.concatenate(vs), fs, np.array(uv))
-    from_ = max(1, n // 5)
-    return out, np.concatenate([np.array(left)[from_:], vs[-1], np.array(right)[from_:][::-1]])
-
-def wire(ps: F64, r: F64, nm: Row, q: int = 6) -> Part:
-    """thin round wire along ps; nm = direction that is up"""
-    ts: F64 = np.gradient(ps, axis=0)
-    ts /= np.linalg.norm(ts, axis=1, keepdims=True) + 1e-12
-    bs = np.cross(ts, np.asarray(nm, float))
-    bs /= np.linalg.norm(bs, axis=1, keepdims=True) + 1e-12
-    ns = np.cross(bs, ts)
-    a = np.arange(q) * 2 * np.pi / q
-
-    v = (
-        ps[:, None]
-        + r[:, None, None] * (np.cos(a)[None, :, None] * bs[:, None] + np.sin(a)[None, :, None] * ns[:, None])
-    ).reshape(-1, 3)
-    m = len(ps)
-    fs: Faces = [
-        (j * q + k, j * q + (k + 1) % q, (j + 1) * q + (k + 1) % q, (j + 1) * q + k)
-        for j in range(m - 1)
-        for k in range(q)
-    ]
-    fs += [tuple(range(q))[::-1], tuple((m - 1) * q + k for k in range(q))]
-    k = sum(len(f) for f in fs)
-    return outward(v, fs, np.full((k, 2), 0.5))
+    return BLADE.surface(
+        l0, l1, width, height, z, t=t, bend=bend, roll=roll, cup=cup, th=th, rim_start=max(1, len(t) // 5),
+    )
 
 def sunflower(
     ctx: Ctx,
@@ -345,7 +247,8 @@ def sunflower(
     from common import costume_fx, toon
 
     rng = np.random.default_rng(1000 + seed)
-    xs, u, ns = basis(normal, up)
+    frame = basis(normal, up)
+    xs, u, ns = frame
     cs: F64 = np.asarray(center, float)
     o = radius * 0.014 if outline is None else outline
 
@@ -380,74 +283,50 @@ def sunflower(
     w = rs * 0.128 * 12 / petals
     seg = max(seg, 9)
 
-    def add(a: float, p: Part, e: F64, ns: F64) -> None:
-        v_all, f_all, uv = p
-        d = xs * math.sin(a) + u * math.cos(a)
-        s = np.cross(ns, d)
-
-        def g(qs: F64) -> F64:
-            return cs + qs[:, 0:1] * d + qs[:, 1:2] * s + qs[:, 2:3] * ns
-
-        parts.append(outward(g(v_all), f_all, uv))
-        rows = (len(v_all) - 1) // 10
-        x: F64 = np.r_[np.tile(np.r_[PS, 9.0, 9.0, 9.0], rows), 0.0][:, None]
-        tt: F64 = np.r_[np.repeat(np.linspace(0, 1, rows + 1)[:-1], 10), 1.0][:, None]
-        q = ns + d * (0.20 + 0.52 * tt) + np.where(x < 5, x * s * 0.36, 0.0)
-        nrm.append(np.where(x < 5, q, -ns))
-        s_ = np.linspace(-1, 1, len(e))
-        thick = 0.80 + 0.42 * np.exp(-(((np.abs(s_) - 0.55) / 0.30) ** 2)) + 0.75 * np.exp(-((s_ / 0.10) ** 2))
-        sides = 5 if seg < 10 else 6
-        gold.append(wire(g(e), rs * 0.0112 * thick, ns, sides))
-        # the wire is drawn thin at the root, swells along the side and closes in a small drop at the tip
-        dk.append(np.repeat(0.24 + 0.54 * _ss(0.62, 1.0, np.abs(s_)), sides))
-
-    # the lower ring reaches a little further than the upper one
-    lay = (
-        ((petals, 0.5, 0.93, (0.02, 0.085, 0.110), 1.0), (petals, 0.0, 1.0, (0.06, 0.185, 0.235), 0.965))
-        if under
-        else ((petals, 0.0, 1.0, (0.06, 0.185, 0.235), 1.0),)
-    )
-    for cnt, off, wk, z, lk in lay:
-        for k in range(cnt):
-            j = rng.normal(0, 1, 4)
-            p, e = petal(
+    def whorl(
+        stream: np.random.Generator, axis: F64, z: tuple[float, float, float],
+        *, shift: float, span: float, width: float, height: float, omit: Sequence[int] = (),
+    ) -> None:
+        for k in range(petals):
+            # Omitted positions still consume their draw so the neighbours do not move.
+            j = stream.normal(0, 1, 4)
+            if k in omit:
+                continue
+            part, edge = petal(
                 l0=rs * 0.17,
-                l1=rs * lk * (1 + 0.012 * j[0]),
-                width=w * wk * (1 + 0.03 * j[2]),
-                height=rs * 0.21 * depth,
+                l1=rs * span * (1 + 0.012 * j[0]),
+                width=w * width * (1 + 0.03 * j[2]),
+                height=rs * height * depth,
                 z=(rs * z[0] * depth, rs * z[1] * depth, rs * z[2] * depth),
                 n=seg,
                 bend=rs * 0.012 * j[3],
                 roll=0.05 * j[1],
             )
-            add(spin + (k + off) * da + 0.020 * j[1], p, e, ns)
-    if back is not None:  # shorter and flatter than the front: from there it stays hidden
-        r2 = np.random.default_rng(2000 + seed)
-        for k in range(petals):
-            j = r2.normal(0, 1, 4)
-            if k not in back:
-                p, e = petal(
-                    l0=rs * 0.17,
-                    l1=rs * 0.87 * (1 + 0.012 * j[0]),
-                    width=w * 0.97 * (1 + 0.03 * j[2]),
-                    height=rs * 0.19 * depth,
-                    z=(rs * 0.030 * depth, rs * 0.105 * depth, rs * 0.115 * depth),
-                    n=seg,
-                    bend=rs * 0.012 * j[3],
-                    roll=0.05 * j[1],
-                )
-                add(spin + k * da + 0.020 * j[1], p, e, -ns)
+            angle = spin + (k + shift) * da + 0.020 * j[1]
+            placed, rim, normals = BLADE.radial(
+                part, edge, cs, (xs, u, axis), angle, tilt=(0.20, 0.52), spread=0.36,
+            )
+            parts.append(placed)
+            nrm.append(normals)
+            # Fine at the root; the enamel rim closes in a small drop at the tip.
+            s = np.linspace(-1, 1, len(rim))
+            thick = 0.80 + 0.42 * np.exp(-(((np.abs(s) - 0.55) / 0.30) ** 2)) + 0.75 * np.exp(-((s / 0.10) ** 2))
+            sides = 5 if seg < 10 else 6
+            gold.append(wire(rim, rs * 0.0112 * thick, axis, sides))
+            dk.append(np.repeat(0.24 + 0.54 * _ss(0.62, 1.0, np.abs(s)), sides))
+
+    if under:
+        whorl(rng, ns, (0.02, 0.085, 0.110), shift=0.5, span=1.0, width=0.93, height=0.21)
+    whorl(rng, ns, (0.06, 0.185, 0.235), shift=0.0, span=0.965 if under else 1.0, width=1.0, height=0.21)
+    if back is not None:
+        whorl(
+            np.random.default_rng(2000 + seed), -ns, (0.030, 0.105, 0.115),
+            shift=0.0, span=0.87, width=0.97, height=0.19, omit=back,
+        )
+
     m = 24
-    a = np.arange(m) * 2 * math.pi / m
-
-    # closed back plate
-    def ring(r: float, z: float) -> F64:
-        return cs + r * rs * (np.sin(a)[:, None] * xs + np.cos(a)[:, None] * u) + z * rs * depth * ns
-
-    plate: Faces = [(i, (i + 1) % m, m + (i + 1) % m, m + i) for i in range(m)]
-    plate += [tuple(range(m))[::-1], tuple(m + i for i in range(m))]
-    vs = np.concatenate([ring(0.42, 0.0), ring(0.36, 0.06)])
-    parts.append(outward(vs, plate, np.full((m * 4 + 2 * m, 2), (0.9, 0.02))))
+    foot = ((0.42 * rs, 0.0), (0.36 * rs, 0.06 * rs * depth))
+    parts.append(plate(cs, frame, foot, m, (0.9, 0.02)))
     nrm.append(np.tile(-ns, (2 * m, 1)))
     vs, fs, uvs = joined(parts)
     po = ctx.mesh(
@@ -466,19 +345,15 @@ def sunflower(
     _ = mesh(po).normals_split_custom_set_from_vertices((nn / np.linalg.norm(nn, axis=1, keepdims=True)).tolist())
     nb = 26 if seg >= 9 else 20
     rb = math.pi * dome * 1.10 / nb * 0.97  # a ring of gold beads round the pearl
+    template = bead(rs * rb, 1.0, 10, 6)
+    rows: list[tuple[F64, bool]] = []
     if back is not None:
-        for i in range(nb):
-            b = 2 * math.pi * i / nb
-            v, f, uv = bead(rs * rb, 1.0, 10, 6)
-            c = cs - ns * (rs * 0.140 * depth) + rs * dome * 1.10 * (math.cos(b) * u - math.sin(b) * xs)
-            gold.append((c - v[:, 0:1] * xs + v[:, 1:2] * u - v[:, 2:3] * ns, f, uv))
-            dk.append(_bead_shade(v, b, rs * rb))
-    for i in range(nb):
-        b = 2 * math.pi * i / nb
-        v, f, uv = bead(rs * rb, 1.0, 10, 6)
-        c = cs + ns * (rs * 0.235 * depth) + rs * dome * 1.10 * (math.sin(b) * xs + math.cos(b) * u)
-        gold.append((c + v[:, 0:1] * xs + v[:, 1:2] * u + v[:, 2:3] * ns, f, uv))
-        dk.append(_bead_shade(v, b, rs * rb))
+        rows.append((cs - ns * (rs * 0.140 * depth), True))
+    rows.append((cs + ns * (rs * 0.235 * depth), False))
+    for origin, reverse in rows:
+        for b, part in bead_ring(template, origin, frame, rs * dome * 1.10, nb, reverse=reverse):
+            gold.append(part)
+            dk.append(_bead_shade(template[0], b, rs * rb))
     q_ = np.linspace(0, 2 * math.pi, 97)
     r_ = rs * 0.0190 * (0.78 + 0.42 * np.abs(np.cos(12 * q_)))
     p_ = (
@@ -502,45 +377,13 @@ def sunflower(
         normals="keep",
     )
     dark(go_, np.concatenate(dk))
-    nu, nv = 36, 18
     rd = rs * dome
-    points: list[F64] = []
-    for j in range(nv + 1):
-        t = math.pi * j / nv
-        for i in range(nu):
-            b = 2 * math.pi * i / nu
-            points.append(
-                cs
-                + (rs * 0.215 * depth + rd * 0.78 * depth * math.cos(t)) * ns
-                + rd * math.sin(t) * (math.sin(b) * xs + math.cos(b) * u)
-            )
-    quads: list[list[int]] = []
-    places: list[tuple[float, float]] = []
-    for j in range(nv):
-        for i in range(nu):
-            q = [(j, i), (j, i + 1), (j + 1, i + 1), (j + 1, i)]
-            if j == 0:
-                q = [q[0], q[2], q[3]]
-            elif j == nv - 1:
-                q = [q[0], q[1], q[2]]
-            # the points of a pole are one
-            quads.append([0 if y == 0 else nv * nu if y == nv else y * nu + x % nu for y, x in q])
-            places += [(x / nu, y / nv) for y, x in q]
-    keep = np.unique(np.concatenate([np.array(f) for f in quads]))
-    mp = np.full(len(points), -1)
-    mp[keep] = np.arange(len(keep))
-    vs, fs, uvs = outward(np.array(points)[keep], [tuple(int(mp[v]) for v in f) for f in quads], np.array(places))
+    rise = rs * 0.215 * depth
+    pearl = polar_dome(cs, frame, rd, rise, rd * 0.78 * depth, nu=36, nv=18)
     if back is not None:
-        qs = vs - cs
-        z_ = qs @ ns
-        vb = (
-            cs
-            + qs
-            - 2 * (qs @ xs)[:, None] * xs
-            + (-z_ - (rs * 0.110 * depth + (z_ - rs * 0.215 * depth) * 0.62))[:, None] * ns
-        )
-        # the pearl of the back: the same one turned round, flatter
-        vs, fs, uvs = joined([(vs, fs, uvs), (vb, fs, uvs)])
+        rear = turned_back(pearl, cs, frame, front_offset=rise, back_offset=rs * 0.110 * depth, flatten=0.62)
+        pearl = joined([pearl, rear])
+    vs, fs, uvs = pearl
     _ = ctx.mesh(
         name=name + "_dome",
         v=vs,
@@ -553,14 +396,6 @@ def sunflower(
         layer=layer,
         normals="keep",
     )
-
-def joined(parts: Sequence[Part]) -> Part:
-    n = 0
-    fs: Faces = []
-    for v, f, _uv in parts:
-        fs += [tuple(i + n for i in q) for q in f]
-        n += len(v)
-    return np.concatenate([v for v, _, _ in parts]), fs, np.concatenate([uv for _, _, uv in parts])
 
 def _bead_shade(vs: F64, b: float, r: float) -> F64:
     """contact shade of a bead in the ring round the pearl, at the angle b: where it touches its neighbours, below"""
@@ -576,44 +411,6 @@ def gold_mat() -> bpy.types.Material:
     from common import toon
 
     return toon.gold("orn_gold")
-
-def lathe(prof: Sequence[tuple[float, float]], nu: int = 14, steps: int = 4) -> Part:
-    """closed body of revolution round local Z from [(radius,z),...] top to bottom; first and last radius should be
-    ~0. Returns vertices, faces, uv (per loop). The outline runs through the points as a curve of `steps` pieces each,
-    and it is turned in at least 28 steps: `nu` and the points say what the form is, not how many corners it has"""
-    if nu >= 12 or steps > 1:
-        nu = nu * 2 if nu > 28 else 28
-        p = np.asarray(prof, float)
-        u: F64 = np.r_[0, np.cumsum(np.linalg.norm(np.diff(p, axis=0), axis=1) ** 0.5)]
-        at = [np.linspace(float(a), float(b), steps, endpoint=False) for a, b in pairwise(u)]
-        q: F64 = CubicSpline(u, p, bc_type="natural")(np.concatenate([*at, u[-1:]]))
-        k = np.repeat(np.arange(len(p) - 1), steps)
-        lo, hi = np.minimum(p[:-1, 0], p[1:, 0])[k], np.maximum(p[:-1, 0], p[1:, 0])[k]
-        q[:-1, 0] = np.clip(q[:-1, 0], lo * 0.97, hi * 1.03)  # a curve that does not swing out between two near points
-        prof = [(x[0], x[1]) for x in q]
-    n = len(prof)
-    a = np.arange(nu) * 2 * math.pi / nu
-    vs = np.concatenate([np.stack([r * np.cos(a), r * np.sin(a), np.full(nu, z)], 1) for r, z in prof])
-    fs: Faces = []
-    uv: list[tuple[float, float]] = []
-    for j in range(n - 1):
-        for i in range(nu):
-            k = (i + 1) % nu
-            fs.append((j * nu + i, j * nu + k, (j + 1) * nu + k, (j + 1) * nu + i))
-            uv += [
-                (i / nu, j / (n - 1)),
-                ((i + 1) / nu, j / (n - 1)),
-                ((i + 1) / nu, (j + 1) / (n - 1)),
-                (i / nu, (j + 1) / (n - 1)),
-            ]
-    fs += [tuple(range(nu)), tuple((n - 1) * nu + i for i in range(nu))[::-1]]
-    uv += [(0.5, 0.0)] * nu + [(0.5, 1.0)] * nu
-    return outward(vs, fs, np.array(uv))
-
-def bead(r: float, sq: float = 1.0, nu: int = 14, nv: int = 8) -> Part:
-    """round bead; those of a ring of beads (nu below 12) stay simple"""
-    t = np.linspace(0, math.pi, (nv if nu < 12 else 16) + 1)
-    return lathe([(max(r * math.sin(x), r * 0.02), r * sq * math.cos(x)) for x in t], nu, 1)
 
 def tassel_tex() -> str:
     p = f"{TEX}/tassel_{VER}.png"
@@ -703,13 +500,3 @@ def silk_mat() -> bpy.types.Material:
         tones=toon.Tones(half=(0.25, 0.50)),
         rim=0.5,
     )
-
-def place(vs: F64, o: Row, axis: Row = (0, 0, -1), x: Row = (1, 0, 0)) -> F64:
-    """local (x,y,z) -> world with local -Z along `axis` at origin o"""
-    z: F64 = -np.asarray(axis, float)
-    z /= np.linalg.norm(z)
-    xs: F64 = np.asarray(x, float)
-    xs = xs - z * xs.dot(z)
-    xs /= np.linalg.norm(xs)
-    ys = np.cross(z, xs)
-    return np.asarray(o, float) + vs[:, 0:1] * xs + vs[:, 1:2] * ys + vs[:, 2:3] * z

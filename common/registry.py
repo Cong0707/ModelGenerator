@@ -56,10 +56,6 @@ def load(name: str):
     spec = module.design()
     if not isinstance(spec,dict) or spec.get("pose") not in ("standard","display"):
         raise ValueError("角色必须声明有效姿态")
-    for label,relative in spec.get("references",{}).items():
-        p = root / relative
-        if Path(relative).is_absolute() or p.resolve()!=p or not p.is_file() or not p.is_relative_to(root):
-            raise ValueError("参考图越界或缺失："+label)
     return spec, module
 
 
@@ -74,7 +70,7 @@ def new(name: str, *, seed: str) -> Path:
     with tempfile.TemporaryDirectory(dir=PROJECT, prefix=".new-") as stage:
         tmp = Path(stage) / name
         # Copy the recipe (including its art tables) and its Python parts only.
-        # Local reference images, caches and unrelated files are not template inputs.
+        # Local images, caches and unrelated files are not template inputs.
         tmp.mkdir()
         for entry in ("__init__.py", "character.py"):
             shutil.copy2(template / entry, tmp / entry)
@@ -82,7 +78,6 @@ def new(name: str, *, seed: str) -> Path:
             dest = tmp / source.relative_to(template)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, dest)
-        (tmp / "references").mkdir()
         if target.exists():
             raise FileExistsError(name)
         tmp.rename(target)

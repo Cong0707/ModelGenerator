@@ -1,11 +1,11 @@
-"""One native menu drives portrait tiles, lash closures and optional 3-D motion."""
+"""One native menu drives makeup tiles, layered eyes and the physical mouth."""
 from __future__ import annotations
 
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Final, NamedTuple, cast
 
-from common import bl, face, facedraw
-from common.design import value, volumetric
+from common import bl, face
+from common.design import value
 from common.facedraw import State, sun16
 from common.bl import driver, exact, find, plug, put, setup, tree
 from common.say import say
@@ -39,7 +39,7 @@ def _state(params: dict) -> State:
 
 
 def _rest_state() -> State:
-    # The painted rest mouth can differ from pose zero: geometry owns that pose.
+    # The rest tile supplies makeup only. Geometry owns the resting mouth.
     if DEFAULT_SMILE:
         return _state(value("expressions", "smile_rest"))
     return _state(value("expressions", "calm_rest", {}))
@@ -73,8 +73,7 @@ def paint(states: list[State] | None = None) -> str:
         raise ValueError("表情图集至少需要一个姿态")
     rest = face._default_state()
     # Include the actual rest state in the atlas identity, not the displaced pose.
-    return bake(face, [rest, *states[1:]], PX, FIRST_TILE, lambda: face.default_texture(state=rest),
-                {"physical_mouth": volumetric()})
+    return bake(face, [rest, *states[1:]], PX, FIRST_TILE, lambda: face.default_texture(state=rest))
 
 
 def _set(folder: str, kind: str, count: int, like: bpy.types.Image) -> bpy.types.Image:
@@ -107,7 +106,7 @@ def _trees() -> Iterator[bpy.types.NodeTree]:
             yield g
 
 def _showing(im: bpy.types.Image) -> Iterator[tuple[bpy.types.NodeTree, bpy.types.ShaderNodeTexImage]]:
-    """Every node that reads a picture: the face, the lashes, the hair she is seen through."""
+    """Every node that reads a makeup tile, including the fringe overlay."""
     import bpy
 
     for nodes in _trees():
@@ -183,16 +182,14 @@ def _shift(o: bpy.types.Object, path: str, first: int) -> bpy.types.ShaderNodeTr
     return g
 
 def install() -> bpy.types.Object | None:
-    """Put the menu into the open file: an object with a drop-down list in the modifier tab, which chooses the picture
-    of the face and the closure of her lids, and a tab of its own with the face close up. Runs without scripts."""
-    from common import lashes
-    from common.posekeys_v8 import follow
+    """Drive the makeup atlas and all physical channels from one script-free menu."""
+    from common import face_v8
 
     import bpy
 
     offered = expressions()
     current = bpy.data.objects.get(NAME)
-    if volumetric() and current and current.get("v8_expression_count") == len(offered):
+    if current and current.get("v8_expression_count") == len(offered):
         return current
     release()
     m = find(bpy.data.materials, "face")
@@ -213,15 +210,7 @@ def install() -> bpy.types.Object | None:
             looked_up, _colour = _ends(n)
             _ = nodes.links.new(bl.fed(looked_up), step.inputs[0])
             _ = nodes.links.new(step.outputs[0], looked_up)
-    closures = [facedraw.lids(s) for s in states]
-    for side in (0, 1):
-        values = [pair[side] for pair in closures]
-        for lash in lashes.objects(side):
-            follow(lash, '["lid"]', values, o, path, first)
-    if volumetric():
-        from common import face_v8
-
-        face_v8.bind_expression_menu(o, path, first, offered)
+    face_v8.bind_expression_menu(o, path, first, offered)
     _tab(o)
     say("EXPRESSIONS", len(states), folder)
     return o
@@ -229,8 +218,6 @@ def install() -> bpy.types.Object | None:
 def release() -> None:
     """Take the menu out again and give back the face as it was built: a shot plays its own. Does nothing where there
     is no menu."""
-    from common import lashes
-
     import bpy
 
     for o in [o for o in bpy.data.objects if o.name.split(".")[0] == NAME]:
@@ -246,10 +233,6 @@ def release() -> None:
                         n.image = calm
                         _ = nodes.links.new(bl.fed(step.inputs[0]), looked_up)
                         nodes.nodes.remove(step)
-        for lash in lashes.objects(0) + lashes.objects(1):
-            _ = lash.driver_remove('["lid"]')
-            lash["lid"] = 0.0
-            lash.update_tag()
         bpy.data.objects.remove(o)
     for g in [g for g in bpy.data.node_groups if g.name.split(".")[0] in (NAME, SHIFT)]:
         bpy.data.node_groups.remove(g)

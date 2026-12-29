@@ -3,12 +3,15 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from itertools import pairwise
 import math
-from typing import Final, NamedTuple, final
+from typing import TYPE_CHECKING, Final, NamedTuple, final
 
 from common import stitch
-from common.top_geo import TAU, gnorm, lengths, ss, unit
-from common.top_tex import Fold, Paint
+from common.top_geo import TAU, gnorm, lengths, lip, ss, unit
+
 from common.kinds import F64, Ints
+
+if TYPE_CHECKING:
+    from common.top_tex import Fold, Paint
 
 import numpy as np
 
@@ -46,6 +49,7 @@ def drape(
     groove on its shaded side. gain height per width of the fold, tall its limit in metres, narrow leaves out folds
     thinner than that (the net could not carry them), su metres of cloth per metre of canvas across the fold,
     pick tells which folds count, least the width of the narrowest fold"""
+    from common.top_tex import Fold
     u, v = np.broadcast_arrays(u, v)
     stretch = np.broadcast_to(np.asarray(su, float), u.shape).ravel()
     x, y = u.ravel() * p.ux * p.mx, -(1 - v.ravel()) * p.uy * p.my
@@ -88,10 +92,6 @@ def cord(q: F64, w: float, h: float) -> F64:
     so that the net has no step to cut"""
     x = np.abs(q) / (w / 2)
     return h * np.sqrt(np.clip(1 - np.clip(x, 0, 1) ** 2.4, 0, 1))
-
-def lip(d: F64, w: float, h: float, soft: float = 0.0008) -> F64:
-    """cloth turned over at an edge: height h up to the distance w, then a soft step down"""
-    return h * (1 - ss(w - soft, w + soft, d))
 
 # rows across a couched cord: distance from its middle in half widths
 ACROSS: Final[tuple[float, ...]] = (-1.25, -0.98, -0.72, -0.36, 0, 0.36, 0.72, 0.98, 1.25)

@@ -2,53 +2,22 @@ from __future__ import annotations
 from common.runtime import NATIVE
 
 if NATIVE:
-    """Gemini V7 ears: original-cut-out curved wing ears with layered plush interior.
-
-    The fitted outline keeps the V6 height span (Z 1.64298..1.74300, below the ahoge)
-    and the same packed 2K atlas, materials, object count and crown-rooted depth.
-    V7g seats that complete ear 16mm inward and 15mm lower in rest space (final rest
-    Z 1.62798..1.72800), so its lower root stays behind the crown instead of leaving a
-    background hole under the ear.  The shell outline
-    is now fitted row-by-row to the transparent design cut-outs head_fin_L/R with two
-    smooth Chebyshev curves per side (R fitted to the slightly asymmetric original R
-    cut-out), then compensated 0.8mm outward for Catmull-Clark/alpha-threshold shrink.
-    The front silhouette is a horizontal-slice height field: both ends taper to a
-    point, the lower tail narrows in depth too (no folded rings), and the visible rim
-    rolls roundly.  The blush lining is shifted to the outer/right chamber; the four
-    scalloped plush fan sheets fill the lower/left chamber, staying inside the lens.
-    The fan sheets trim only their innermost lower tail (u<0: squeeze .25, lift .02 t)
-    so they clear the crown volume; all other points stay as fitted.  All parts keep
-    exact head weights and one packed 2048² sRGB atlas (unchanged).
-    Axes: +X=.L, front=-Y, Z up, metres.
-    """
+    """猫耳的左右轮廓各自定形，壳、衬与四扇共用一组支承深度。"""
 
     import math
     from pathlib import Path
 
-    from common import toon
-    from common.rig import Ctx
+    from common import design, mesh_io, ornament as metal, toon
+    from common.catmull import smoothstep as _ss
+    from common.paths import ROOT
+    from common.rig import CREASE, SOFT, Ctx
 
     from PIL import Image, ImageDraw, ImageFilter
     import bpy
     import numpy as np
 
-    # ---------------------------------------------------------------------------
-    # Geometry envelope (character-left; mirror X for right)
-    # ---------------------------------------------------------------------------
-    # V7 ear outline, fitted to the original transparent design cut-outs head_fin_L/R.
-    # t runs from the lower tail (0) to the tip (1); both bounds are smooth Chebyshev
-    # curves in rest-pose metres.  Height/top stay at V6 values (no global H change).
-    TARGET_Z_BASE = 1.64298
-    TARGET_Z_TIP = 1.74300
-    OUTWARD_BIAS = 0.0008  # compensate Catmull-Clark/alpha-threshold inward shrink of the rolled rim
-    # Lead P0 (pilotD ear-bottom see-through gap): seat the complete ear 16 mm inward
-    # and 15 mm lower in rest space.  Pure translation leaves the local part silhouette
-    # (and therefore local equal-height IoU) unchanged while burying the lower root
-    # behind the crown/buns so no background shows between ear and hair.
-    INSTALL_INWARD = 0.016
-    INSTALL_DROP = -0.015
-    # L ear (fitted to head_fin_L) and R ear (fitted to the horizontally mirrored head_fin_R);
-    # the original right cut-out is slightly different, so each side matches its own design.
+    # 原画左右略有差别。切比雪夫曲线定中心，左右共用同一把横向裁尺。
+    OUTWARD_BIAS = .0008
     TARGET_XL_CHEB = (
         0.0961924730226, 0.00183008420681, 0.0231168410010, 0.0102056545541,
         -0.00225452846209, -0.00472928716400, -0.00123188154358, 0.00143774414743,
@@ -84,7 +53,6 @@ if NATIVE:
     ROOT_Y = -0.009
     RIM_TILT = 0.25
 
-    from common.paths import ROOT
     ATLAS_DIR = Path(ROOT) / "atlas"
     ATLAS_FILE = ATLAS_DIR / "gemini_ear_atlas_v6_2048.png"
     ATLAS_SIZE = 2048
@@ -106,14 +74,6 @@ if NATIVE:
         ("accent", "front", 0.55, -0.030, 0.180, 0.038, 0.345, 0.00760, 0.00935,
          ((-0.56, 0.200, 0.036), (-0.20, 0.230, 0.060), (0.18, 0.230, 0.070), (0.52, 0.200, 0.038))),
     )
-
-
-    # ---------------------------------------------------------------------------
-    # Small numeric helpers
-    # ---------------------------------------------------------------------------
-    def _ss(a: float, b: float, x: float | np.ndarray) -> float | np.ndarray:
-        t = np.clip((x - a) / (b - a), 0.0, 1.0)
-        return t * t * (3.0 - 2.0 * t)
 
 
     def _hex(h: str) -> np.ndarray:
@@ -154,9 +114,31 @@ if NATIVE:
         draw.line(pts, fill=(*rgb, alpha), width=max(1, int(width)), joint="curve")
 
 
-    # ---------------------------------------------------------------------------
-    # Packed 2K ear atlas: soft blue-violet plush / blush lining / ivory fur
-    # ---------------------------------------------------------------------------
+    def _plush(c, rng, bleed, limit, passes):
+        """每遍绒毛先共用一张透明片再模糊、叠色。位置、择色、抖幅、浓度及相位依次取样。"""
+        h, w = c.shape[:2]
+        base = Image.fromarray(np.clip(c, 0., 255.).astype(np.uint8), "RGB").convert("RGBA")
+        for blur, batches in passes:
+            overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(overlay)
+            for count, drift, start, length, ink, bend, opacity, width in batches:
+                for _ in range(count):
+                    x = rng.uniform(-bleed, 1.+bleed)*w
+                    dx = rng.uniform(-drift, drift)*w
+                    y = rng.uniform(*start)*h
+                    end = min(limit*h, y + rng.uniform(*length)*h)
+                    color = ink() if callable(ink) else ink
+                    amp = rng.uniform(*bend)
+                    if opacity is None:
+                        # 柔绒的每种颜色自带独立浓度，其余笔触在选色后再抽样。
+                        color, alpha = color
+                    else:
+                        alpha = int(rng.uniform(*opacity))
+                    _stroke(draw, rng, x, y, x+dx, end, amp, color, alpha, int(rng.integers(*width)))
+            base = Image.alpha_composite(base, overlay.filter(ImageFilter.GaussianBlur(blur)))
+        return np.asarray(base.convert("RGB"), dtype=np.float32)
+
+
     def _outer_panel(w: int, h: int, rng: np.random.Generator) -> np.ndarray:
         u = np.linspace(0.0, 1.0, w, dtype=np.float32)[None, :]
         v = np.linspace(1.0, 0.0, h, dtype=np.float32)[:, None]  # top row = ear tip
@@ -179,40 +161,16 @@ if NATIVE:
         c += _cloud(w, h, rng, 18, 24)[..., None] * np.array([4.0, 4.2, 3.6], dtype=np.float32)
         wave = np.sin(2.0 * math.pi * (0.92 * u + 0.58 * v) + 0.7 * np.sin(2.0 * math.pi * (0.40 * u - 0.28 * v)))
         c += wave[..., None] * np.array([1.6, 1.3, 1.9], dtype=np.float32)
-        base = Image.fromarray(np.clip(c, 0.0, 255.0).astype(np.uint8), "RGB").convert("RGBA")
-        # Controlled, lengthwise plush nap: fewer and much softer fibres than V6a,
-        # no criss-cross scratches dominating the blue-violet field.
-        soft = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ds = ImageDraw.Draw(soft)
-        for _ in range(64):
-            x0 = rng.uniform(-.03, 1.03) * w
-            dx = rng.uniform(-.035, .035) * w
-            y0 = rng.uniform(-.02, .72) * h
-            y1 = min(1.02 * h, y0 + rng.uniform(.15, .36) * h)
-            rgb = (210, 216, 255) if rng.random() < .58 else (98, 106, 206)
-            _stroke(ds, rng, x0, y0, x0 + dx, y1, rng.uniform(2, 8), rgb, int(rng.uniform(7, 16)), int(rng.integers(5, 10)))
-        soft = soft.filter(ImageFilter.GaussianBlur(2.6))
-        base = Image.alpha_composite(base, soft)
-        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        dr = ImageDraw.Draw(overlay)
         lights = [(224, 228, 255), (198, 217, 255), (228, 216, 255)]
         shades = [(91, 99, 187), (108, 90, 190), (97, 115, 200)]
-        for _ in range(260):
-            x0 = rng.uniform(-.03, 1.03) * w
-            dx = rng.uniform(-.026, .026) * w
-            y0 = rng.uniform(-.01, .74) * h
-            y1 = min(1.02 * h, y0 + rng.uniform(.08, .23) * h)
-            rgb = lights[int(rng.integers(0, len(lights)))]
-            _stroke(dr, rng, x0, y0, x0 + dx, y1, rng.uniform(1.5, 7), rgb, int(rng.uniform(8, 24)), int(rng.integers(1, 3)))
-        for _ in range(130):
-            x0 = rng.uniform(-.03, 1.03) * w
-            dx = rng.uniform(-.024, .024) * w
-            y0 = rng.uniform(.0, .76) * h
-            y1 = min(1.02 * h, y0 + rng.uniform(.07, .20) * h)
-            rgb = shades[int(rng.integers(0, len(shades)))]
-            _stroke(dr, rng, x0, y0, x0 + dx, y1, rng.uniform(1.5, 6), rgb, int(rng.uniform(7, 19)), int(rng.integers(1, 3)))
-        overlay = overlay.filter(ImageFilter.GaussianBlur(0.75))
-        c = np.asarray(Image.alpha_composite(base, overlay).convert("RGB"), dtype=np.float32).copy()
+        c = _plush(c, rng, .03, 1.02, (
+            (2.6, [(64, .035, (-.02, .72), (.15, .36),
+                    lambda: (210, 216, 255) if rng.random() < .58 else (98, 106, 206), (2, 8), (7, 16), (5, 10))]),
+            (.75, [(260, .026, (-.01, .74), (.08, .23), lambda: lights[int(rng.integers(0, len(lights)))],
+                    (1.5, 7), (8, 24), (1, 3)),
+                   (130, .024, (0., .76), (.07, .20), lambda: shades[int(rng.integers(0, len(shades)))],
+                    (1.5, 6), (7, 19), (1, 3))]),
+        ))
         edge = np.minimum(u, 1.0 - u)
         rim = np.exp(-(edge / 0.027) ** 2) * (0.56 + 0.20 * v) + np.exp(-((1.0 - v) / 0.032) ** 2) * 0.40
         c = _mix(c, _hex("#4B4895")[None, None, :], np.clip(rim, 0.0, 0.68))
@@ -245,23 +203,10 @@ if NATIVE:
         root_sh = np.exp(-((v - 0.06) / 0.15) ** 2) * (0.55 + 0.45 * (1.0 - np.abs(2.0 * u - 1.0)))
         c = _mix(c, _hex("#BC84B7")[None, None, :], 0.30 * root_sh)
         c += _cloud(w, h, rng, 16, 26)[..., None] * np.array([4.2, 3.5, 3.8], dtype=np.float32)
-        base = Image.fromarray(np.clip(c, 0.0, 255.0).astype(np.uint8), "RGB").convert("RGBA")
-        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        dr = ImageDraw.Draw(overlay)
-        for _ in range(300):
-            x0 = rng.uniform(-.05, 1.05) * w
-            x1 = x0 + rng.uniform(-.04, .04) * w
-            y0 = rng.uniform(-.02, .78) * h
-            y1 = min(1.02 * h, y0 + rng.uniform(.08, .24) * h)
-            _stroke(dr, rng, x0, y0, x1, y1, rng.uniform(1.5, 8), (255, 226, 213), int(rng.uniform(9, 27)), int(rng.integers(1, 3)))
-        for _ in range(210):
-            x0 = rng.uniform(-.05, 1.05) * w
-            x1 = x0 + rng.uniform(-.04, .04) * w
-            y0 = rng.uniform(0.0, .80) * h
-            y1 = min(1.02 * h, y0 + rng.uniform(.07, .22) * h)
-            _stroke(dr, rng, x0, y0, x1, y1, rng.uniform(1.5, 8), (193, 110, 148), int(rng.uniform(8, 23)), int(rng.integers(1, 3)))
-        overlay = overlay.filter(ImageFilter.GaussianBlur(0.8))
-        c = np.asarray(Image.alpha_composite(base, overlay).convert("RGB"), dtype=np.float32)
+        c = _plush(c, rng, .05, 1.02, (
+            (.8, [(300, .04, (-.02, .78), (.08, .24), (255, 226, 213), (1.5, 8), (9, 27), (1, 3)),
+                  (210, .04, (0., .80), (.07, .22), (193, 110, 148), (1.5, 8), (8, 23), (1, 3))]),
+        ))
         return np.clip(c, 0.0, 255.0).astype(np.uint8)
 
 
@@ -303,38 +248,18 @@ if NATIVE:
         fib /= total
         c += fib[..., None] * np.array([16.0, 13.0, 15.5], dtype=np.float32)
         c += _cloud(w, h, rng, 22, 20)[..., None] * np.array([4.2, 3.5, 4.0], dtype=np.float32)
-        base = Image.fromarray(np.clip(c, 0.0, 255.0).astype(np.uint8), "RGB").convert("RGBA")
-        soft = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        ds = ImageDraw.Draw(soft)
-        for _ in range(55):
-            x0 = rng.uniform(-.04, 1.04) * w
-            dx = rng.uniform(-.05, .05) * w
-            y0 = rng.uniform(-.05, .76) * h
-            y1 = min(1.03 * h, y0 + rng.uniform(.20, .52) * h)
+
+        def undercoat():
             if rng.random() < .66:
-                rgb, alpha = (255, 250, 248), int(rng.uniform(10, 23))
-            else:
-                rgb, alpha = (187, 158, 196), int(rng.uniform(8, 19))
-            _stroke(ds, rng, x0, y0, x0 + dx, y1, rng.uniform(3, 13), rgb, alpha, int(rng.integers(4, 9)))
-        soft = soft.filter(ImageFilter.GaussianBlur(2.0))
-        base = Image.alpha_composite(base, soft)
-        overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-        dr = ImageDraw.Draw(overlay)
-        for _ in range(250):
-            x0 = rng.uniform(-.04, 1.04) * w
-            dx = rng.uniform(-.045, .045) * w
-            y0 = rng.uniform(-.05, .78) * h
-            y1 = min(1.03 * h, y0 + rng.uniform(.15, .46) * h)
-            _stroke(dr, rng, x0, y0, x0 + dx, y1, rng.uniform(1.5, 12), (255, 250, 248), int(rng.uniform(16, 56)), int(rng.integers(1, 4)))
-        for _ in range(150):
-            x0 = rng.uniform(-.04, 1.04) * w
-            dx = rng.uniform(-.045, .045) * w
-            y0 = rng.uniform(-.03, .80) * h
-            y1 = min(1.03 * h, y0 + rng.uniform(.11, .38) * h)
-            rgb = (155, 127, 177) if rng.random() < .55 else (189, 147, 184)
-            _stroke(dr, rng, x0, y0, x0 + dx, y1, rng.uniform(1.5, 10), rgb, int(rng.uniform(12, 35)), int(rng.integers(1, 3)))
-        overlay = overlay.filter(ImageFilter.GaussianBlur(0.65))
-        c = np.asarray(Image.alpha_composite(base, overlay).convert("RGB"), dtype=np.float32)
+                return (255, 250, 248), int(rng.uniform(10, 23))
+            return (187, 158, 196), int(rng.uniform(8, 19))
+
+        c = _plush(c, rng, .04, 1.03, (
+            (2., [(55, .05, (-.05, .76), (.20, .52), undercoat, (3, 13), None, (4, 9))]),
+            (.65, [(250, .045, (-.05, .78), (.15, .46), (255, 250, 248), (1.5, 12), (16, 56), (1, 4)),
+                   (150, .045, (-.03, .80), (.11, .38),
+                    lambda: (155, 127, 177) if rng.random() < .55 else (189, 147, 184), (1.5, 10), (12, 35), (1, 3))]),
+        ))
         c *= np.array(tone, dtype=np.float32)[None, None, :]
         return np.clip(c, 0.0, 255.0).astype(np.uint8)
 
@@ -406,280 +331,248 @@ if NATIVE:
         return shell, lining, fluff, fluff_back
 
 
-    # ---------------------------------------------------------------------------
-    # Thick triangular shell: open root buried in hair, rounded rims, concave bowl
-    # ---------------------------------------------------------------------------
-    def _target_bounds(t: float | np.ndarray, side: float = 1.0) -> tuple[np.ndarray, np.ndarray]:
-        """Left/right silhouette magnitudes (rest-pose metres) for the requested ear."""
-        tt=np.asarray(t,dtype=float)
-        u=2.0*np.clip(tt,0.0,1.0)-1.0
-        cl=np.asarray(TARGET_XL_CHEB if side>=0.0 else TARGET_XL_CHEB_R,dtype=float)
-        cr=np.asarray(TARGET_XR_CHEB if side>=0.0 else TARGET_XR_CHEB_R,dtype=float)
-        xl=np.polynomial.chebyshev.chebval(u,cl)-OUTWARD_BIAS
-        xr=np.polynomial.chebyshev.chebval(u,cr)+OUTWARD_BIAS
-        return xl,xr
+    _ROWS = 38
 
 
-    def _rim_radius(t: float | np.ndarray) -> np.ndarray:
-        t=np.asarray(t,dtype=float)
-        return 0.00015+0.0040*np.clip(np.sin(math.pi*np.clip(t,0.0,1.0)),0.0,1.0)**0.55
+    def _section(side, t):
+        """水平截面：中心线、半宽、卷边半径和碗深，单位米。"""
+        s = 2.*t-1.
+        def contour(left, right):
+            return (np.polynomial.chebyshev.chebval(s, left) - OUTWARD_BIAS,
+                    np.polynomial.chebyshev.chebval(s, right) + OUTWARD_BIAS)
+
+        a, b = contour(TARGET_XL_CHEB, TARGET_XR_CHEB)
+        lo, hi = (a, b) if side > 0 else contour(TARGET_XL_CHEB_R, TARGET_XR_CHEB_R)
+        x = .5*(lo+hi) - .016
+        y = ROOT_Y - .0075*np.sin(math.pi*t) + .0085*t
+        z = 1.62798 + .10002*t
+        rim = .00015 + .004*np.clip(np.sin(math.pi*t), 0., 1.)**.55
+        width = np.maximum(.00022, .5*(b-a) - rim)
+        depth = .014*(.42 + .58*np.sin(math.pi*(.92*t+.05))**.70)
+        depth *= 1. - .86*_ss(.80, 1., t)
+        depth *= .06 + .94*_ss(0., .14, t)
+        return x, y, z, width, rim, depth
 
 
-    def _ear_axis(side: float, t: float | np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """Centre x/y/z and hollow half width for leaf station t (0=tail, 1=tip)."""
-        t=np.asarray(t,dtype=float)
-        xl,xr=_target_bounds(t,side)
-        xc=0.5*(xl+xr)-INSTALL_INWARD
-        zc=TARGET_Z_BASE+(TARGET_Z_TIP-TARGET_Z_BASE)*t+INSTALL_DROP
-        yc=ROOT_Y-0.0075*np.sin(math.pi*t)+0.0085*t
-        w=np.maximum(0.00022,0.5*(xr-xl)-_rim_radius(t))
-        _=side  # callers apply side to X uniformly
-        return xc,yc,zc,w
+    def _surface(side, section, q, lift=0., *, back=False):
+        x, y, z, half, rim, depth = section
+        u = q*half
+        bowl = (1.-np.clip(np.abs(q), 0., 1.)**1.9)**1.12
+        y = y + 1.1*rim + .70*depth*bowl if back else y - .9*rim + depth*bowl
+        return np.stack(np.broadcast_arrays(side*(x+u), y + RIM_TILT*u - lift, z), axis=-1)
 
 
-    def _ear_radii(t: float | np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        t=np.asarray(t,dtype=float)
-        d=0.0140*(0.42+0.58*np.sin(math.pi*np.clip(t*0.92+0.05,0.0,1.0))**0.70)
-        d*=1.0-0.86*_ss(0.80,1.0,t)
-        # The pointed tail narrows in both width and depth; keeping the old full bowl
-        # depth there made the first subdivided rings fold back into each other.
-        d*=0.06+0.94*_ss(0.0,0.14,t)
-        return _rim_radius(t),d,0.70*d
+    class _Blank:
+        """保留未受力时的折线，成网时再把同一组边交给已安装的几何。"""
+        def __init__(self, v, faces, uv):
+            draft = v.reshape(-1, 3).astype(np.float32)
+            self.faces, self.uv = faces, uv
+            self.ridges = metal.pattern_ridges(draft, faces, CREASE)
+            p = draft.astype(float)*1000.
+            x, y, z = p.T
+            width = np.abs(x)
+            x[:] = np.sign(x)*(1.06*width - 5.4 + 2.*_ss(1714., 1640., z)*_ss(69., 104., width))
+            y *= .84
+            z[:] = 1622.5 + 1.125*(z-1628.)
+            self.mm = (.001*p).astype(np.float32).astype(float)*1000.
+
+        def mount(self, ctx, name, p, mat, fine, normals):
+            obj = ctx.mesh(name=name, v=.001*p, fs=self.faces, mats=mat, weights="head",
+                           uv=self.uv, outline=0., fine=fine, normals=normals, crease=0.)
+            if self.ridges and not any(key in name.lower() for key in SOFT):
+                me = obj.data
+                marks = np.array([tuple(sorted(e.vertices)) in self.ridges for e in me.edges], np.float32)
+                if np.count_nonzero(marks) != len(self.ridges):
+                    raise ValueError(f"{name} 折线与成网边序不符")
+                field = me.attributes.get("crease_edge") or me.attributes.new("crease_edge", "FLOAT", "EDGE")
+                field.data.foreach_set("value", .85*marks)
+            return obj
 
 
-    def _ear_lateral(t: float | np.ndarray, q: float | np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Signed across-distance (purely horizontal slices), and X/Z unit frame."""
-        t=np.asarray(t,dtype=float)
-        q=np.asarray(q,dtype=float)
-        _xc,_yc,_zc,w=_ear_axis(1.0,t)
-        return q*w,np.ones_like(t+0.0*q),np.zeros_like(t+0.0*q)
+    def _shell(side):
+        # 开根不加盖；前碗 27 列，后壳 17 列，各用 5 列滚边相连，保留独立顶点。
+        t = np.linspace(0., 1., _ROWS+1)[:-1, None]
+        section = _section(side, t)
+        x, y, z, half, rim, _ = section
+        a = np.linspace(0., math.pi, 7)[1:-1]
+        def roll(sign):
+            u = sign*(half + rim*np.sin(a))
+            depth = y + .1*rim - sign*rim*np.cos(a) + RIM_TILT*u
+            return np.stack(np.broadcast_arrays(side*(x+u), depth, z), axis=-1)
+
+        front, back = np.linspace(-1., 1., 27), np.linspace(1., -1., 17)
+        rows = np.concatenate((_surface(side, section, front), roll(1),
+                               _surface(side, section, back, back=True), roll(-1)), axis=1)
+        tx, ty, tz, *_ = _section(side, 1.)
+        v = np.vstack((rows.reshape(-1, 3), (side*tx, ty-.001, tz)))
+        u0, u1, v0, v1 = OUTER_RECT
+        u = np.r_[u0+(u1-u0)*(.5+.5*front), np.full(len(a), u1-.0015),
+                  u0+(u1-u0)*(.5+.5*back), np.full(len(a), u0+.0015)]
+        uv = np.stack(np.broadcast_arrays(u, v0+(v1-v0)*t), axis=-1)
+        uv = np.vstack((uv.reshape(-1, 2), ((u0+u1)*.5, v1)))
+        cols = rows.shape[1]
+        fs = metal.bands(_ROWS, cols)
+        last = len(v)-1-cols
+        fs.extend((last+j, last+(j+1)%cols, len(v)-1) for j in range(cols))
+        return _Blank(v, fs, uv)
 
 
-    def _ear_xyz(side: float, t: float | np.ndarray, q: float | np.ndarray, *, back: bool = False,
-                 lift: float = 0.0) -> np.ndarray:
-        """Analytic shell surface.  front=-Y; lift moves towards the camera."""
-        t=np.asarray(t,dtype=float)
-        q=np.asarray(q,dtype=float)
-        xc,yc,zc,_w=_ear_axis(side,t)
-        u,ca,sa=_ear_lateral(t,q)
-        r,d,b=_ear_radii(t)
-        prof=(1.0-np.clip(np.abs(q),0.0,1.0)**1.9)**1.12
-        if back:
-            y=yc+1.1*r+b*prof+RIM_TILT*u-lift
-        else:
-            y=yc-0.9*r+d*prof+RIM_TILT*u-lift
-        x=side*xc+side*ca*u
-        z=zc+sa*u
-        return np.stack(np.broadcast_arrays(x,y,z),axis=-1)
-
-    def _shell_ring(side: float, t: float, n_front: int, n_back: int, n_arc: int) -> tuple[np.ndarray, np.ndarray]:
-        """Closed loop around one station: front bowl, rolled rims, convex back."""
-        xc,yc,zc,_w=_ear_axis(side,t)
-        r,_d,_b=_ear_radii(t)
-        y_mid=yc+0.1*r
-        qf=np.linspace(-1.0,1.0,n_front)
-        qb=np.linspace(1.0,-1.0,n_back)
-        pts: list[np.ndarray]=[]
-        uv: list[tuple[float,float]]=[]
-        u0,u1,v0,v1=OUTER_RECT
-        vv=v0+(v1-v0)*t
-        for q in qf:
-            pts.append(_ear_xyz(side,t,float(q)))
-            uv.append((u0+(u1-u0)*(0.5+0.5*float(q)),vv))
-        u_edge,_,_=_ear_lateral(t,1.0)
-        for phi in np.linspace(0.0,math.pi,n_arc+2)[1:-1]:
-            u=float(u_edge)+r*math.sin(float(phi))
-            pts.append(np.array([side*(xc+u),y_mid-r*math.cos(float(phi))+RIM_TILT*u,zc]))
-            uv.append((u1-0.0015,vv))
-        for q in qb:
-            pts.append(_ear_xyz(side,t,float(q),back=True))
-            uv.append((u0+(u1-u0)*(0.5+0.5*float(q)),vv))
-        u_in,_,_=_ear_lateral(t,-1.0)
-        for psi in np.linspace(0.0,math.pi,n_arc+2)[1:-1]:
-            u=float(u_in)-r*math.sin(float(psi))
-            pts.append(np.array([side*(xc+u),y_mid+r*math.cos(float(psi))+RIM_TILT*u,zc]))
-            uv.append((u0+0.0015,vv))
-        return np.asarray(pts,dtype=float),np.asarray(uv,dtype=float)
-
-    def _make_shell(ctx: Ctx, side: float, label: str, mat: bpy.types.Material) -> bpy.types.Object:
-        n_front, n_back, n_arc = 27, 17, 5
-        n_rows = 38
-        ts = np.linspace(0.0, 1.0, n_rows + 1)[:-1]
-        rows: list[np.ndarray] = []
-        uvs: list[np.ndarray] = []
-        for t in ts:
-            p, uv = _shell_ring(side, float(t), n_front, n_back, n_arc)
-            rows.append(p)
-            uvs.append(uv)
-        loop = len(rows[0])
-        xc_tip, yc_tip, zc_tip, _w_tip = _ear_axis(side, 1.0)
-        apex = np.array([side * float(xc_tip), float(yc_tip) - 0.0010, float(zc_tip)])
-        u0, u1, _v0, v1 = OUTER_RECT
-        # Root stays open and is buried deep inside the crown/buns: no cap fan can fold.
-        verts = np.vstack([*rows, apex[None, :]])
-        uv_all = np.vstack([*uvs, np.array([[(u0 + u1) * 0.5, v1]])])
-        apex_i = len(verts) - 1
-        faces: list[tuple[int, ...]] = []
-        for i in range(len(rows) - 1):
-            for j in range(loop):
-                j1 = (j + 1) % loop
-                a, b = i * loop + j, i * loop + j1
-                c, d = (i + 1) * loop + j1, (i + 1) * loop + j
-                faces.append((a, b, c, d))
-        last = (len(rows) - 1) * loop
-        for j in range(loop):
-            j1 = (j + 1) % loop
-            faces.append((last + j, last + j1, apex_i))
-        return ctx.mesh(
-            name=f"gh_ear_{label}_shell", v=verts, fs=faces, mats=mat, weights="head",
-            uv=uv_all, outline=0.0, fine=1, normals="auto", crease=None,
-        )
+    def _sheet(side, t, q, lift, u, v):
+        xyz = _surface(side, _section(side, t), q, lift)
+        uv = np.stack(np.broadcast_arrays(u, v), axis=-1).reshape(-1, 2)
+        return _Blank(xyz, metal.bands(*xyz.shape[:2], ring=False, reverse=side < 0), uv)
 
 
-    # ---------------------------------------------------------------------------
-    # Pink lining leaf (single smooth height field, front normals on both ears)
-    # ---------------------------------------------------------------------------
-    def _lining_spec(sf: float) -> tuple[float, float, float]:
-        """Return (t, half-width, centre) of the blush lining at parameter s=0..1."""
-        t0, t1 = 0.150, 0.900
-        t = t0 + (t1 - t0) * sf
-        shape = max(0.0, math.sin(math.pi * sf ** 0.56)) ** 0.60
-        q_half = max(0.0009, 0.54 * shape * (1.0 - 0.05 * sf))
-        q_center = 0.280 + 0.180 * sf - 0.020 * sf * sf
-        return t, q_half, q_center
-
-    def _lining_xyz(side: float, sf: float, rf: float) -> np.ndarray:
-        t, q_half, q_center = _lining_spec(sf)
-        q = q_center + rf * q_half
-        lift = 0.00060 + 0.00085 * max(0.0, 1.0 - rf * rf) ** 1.15
-        return _ear_xyz(side, t, q, back=False, lift=lift)
-
-
-    def _make_lining(ctx: Ctx, side: float, label: str, mat: bpy.types.Material) -> bpy.types.Object:
-        n_s, n_r = 35, 31
-        ss = np.linspace(0.0, 1.0, n_s)
-        rs = np.linspace(-1.0, 1.0, n_r)
+    def _panels(side, label, materials):
+        shell, lining, front, back = materials
+        yield f"gh_ear_{label}_shell", _shell(side), shell, 1, "auto"
+        s = np.linspace(0., 1., 35)[:, None]
+        r = np.linspace(-1., 1., 31)
+        shape = np.maximum(0., np.sin(math.pi*s**.56))**.60
+        half = np.maximum(.0009, .54*shape*(1.-.05*s))
+        q = .280 + .180*s - .020*s*s + r*half
+        lift = .00060 + .00085*np.maximum(0., 1.-r*r)**1.15
         u0, u1, v0, v1 = INNER_RECT
-        verts: list[np.ndarray] = []
-        uvs: list[tuple[float, float]] = []
-        for s in ss:
-            sf = float(s)
-            for r in rs:
-                rf = float(r)
-                verts.append(_lining_xyz(side, sf, rf))
-                uvs.append((u0 + (u1 - u0) * (0.5 + 0.5 * rf), v0 + (v1 - v0) * sf))
-        cols = n_r
-        faces: list[tuple[int, ...]] = []
-        for i in range(n_s - 1):
-            for j in range(cols - 1):
-                a = i * cols + j
-                if side < 0.0:
-                    faces.append((a, a + cols, a + cols + 1, a + 1))
-                else:
-                    faces.append((a, a + 1, a + cols + 1, a + cols))
-        return ctx.mesh(
-            name=f"gh_ear_{label}_lining", v=np.asarray(verts, dtype=float), fs=faces, mats=mat,
-            weights="head", uv=np.asarray(uvs, dtype=float), outline=0.0, fine=1,
-            normals="keep", crease=None,
-        )
+        panel = _sheet(side, .150+.750*s, q, lift, u0+(u1-u0)*(.5+.5*r), v0+(v1-v0)*s)
+        yield f"gh_ear_{label}_lining", panel, lining, 1, "keep"
 
-
-    # ---------------------------------------------------------------------------
-    # Four nested scalloped fan sheets: single height fields, no crossing petals
-    # ---------------------------------------------------------------------------
-    # Local P0 follow-up: extra lift of only the innermost lower tail of the fur
-    # sheets (u<0), so it stays outside the crown volume.  Zero leaves V7g unchanged.
-    FUR_INNER_TAIL_LIFT = 0.020  # only the u<0 lower tail: clears crown×fur_L_back/mid
-    FUR_INNER_TAIL_POWER = 2.5
-    # Asymmetric trim of only the inner (u<0) side of each fan toward its centre;
-    # the outer edge and the whole shell/lining geometry are untouched.
-    FUR_INNER_SQUEEZE = 0.25
-    def _fan_qwidth(t: np.ndarray) -> np.ndarray:
-        ramp = np.clip((t - 0.24) / 0.50, 0.0, 1.0)
-        return 0.76 - 0.45 * ramp ** 1.35
-
-
-    def _fan_qcenter(t: np.ndarray, shift: float) -> np.ndarray:
-        return -0.065 + 0.090 * t + shift
-
-
-    def _fan_top(u: np.ndarray, top_base: float, lobes: tuple[tuple[float, float, float], ...]) -> np.ndarray:
-        top = np.full_like(u, top_base, dtype=float) - 0.026 * u * u
-        top += max(height for _c, _w, height in lobes) * _lobe_field(u, lobes)
-        return top
-
-
-    def _make_fluff_sheet(ctx: Ctx, side: float, label: str, mats: dict[str, bpy.types.Material]) -> list[bpy.types.Object]:
-        """Each fan is a single scalloped, puffed height-field sheet; tiers occupy
-        disjoint depth intervals and never share or cross triangles."""
-        n_u, n_v = 65, 29
-        us = np.linspace(-1.0, 1.0, n_u)
-        vs = np.linspace(0.0, 1.0, n_v)
+        # 四个扇面沿自身叶冠起伏。仅内侧贴近冠根的短尾抬高并横向收束。
+        u = np.linspace(-1., 1., 65)
+        v = np.linspace(0., 1., 29)[:, None]
         u0, u1, v0, v1 = FLUFF_RECT
-        tile_uv = (u1 - u0) / len(_FAN_LAYERS)
-        made: list[bpy.types.Object] = []
-        for idx, (name, shade, width_gain, shift, t_bottom, root_rise, top_base, lift_lo, lift_hi, lobes) in enumerate(_FAN_LAYERS):
-            # The inner half of the base is hidden under the crown; lifting that edge
-            # keeps the fur sheet out of the hair volume while the outer half reaches root.
-            t_bot = t_bottom + root_rise * (np.abs(us) ** 1.8) + 0.035 * np.clip(-us, 0.0, 1.0) ** 1.5
-            t_bot = t_bot + FUR_INNER_TAIL_LIFT * np.clip(-us, 0.0, 1.0) ** FUR_INNER_TAIL_POWER
-            t_top = _fan_top(us, top_base, lobes)
-            lobe_field = _lobe_field(us, lobes) ** 0.80
-            tu0 = u0 + idx * tile_uv
-            verts: list[np.ndarray] = []
-            uvs: list[tuple[float, float]] = []
-            for v in vs:
-                vf = float(v)
-                t = t_bot + (t_top - t_bot) * vf
-                us_q = us + FUR_INNER_SQUEEZE * np.clip(-us, 0.0, 1.0)
-                q = _fan_qcenter(t, shift) + us_q * width_gain * _fan_qwidth(t)
-                env = (math.sin(math.pi * vf) ** 0.72) if 0.0 < vf < 1.0 else 0.0
-                ridge = 0.18 + 0.82 * lobe_field * (0.72 + 0.28 * math.sin(math.pi * vf) ** 0.6)
-                lift = lift_lo + (lift_hi - lift_lo) * env * ridge
-                for i in range(n_u):
-                    tt, qq = float(t[i]), float(q[i])
-                    verts.append(_ear_xyz(side, tt, qq, back=False, lift=float(lift[i])))
-                    uvs.append((tu0 + tile_uv * (0.006 + 0.988 * (0.5 + 0.5 * float(us[i]))),
-                                v0 + (v1 - v0) * (0.006 + 0.988 * vf)))
-            faces: list[tuple[int, ...]] = []
-            for iv in range(n_v - 1):
-                for iu in range(n_u - 1):
-                    a = iv * n_u + iu
-                    if side < 0.0:
-                        faces.append((a, a + n_u, a + n_u + 1, a + 1))
-                    else:
-                        faces.append((a, a + 1, a + n_u + 1, a + n_u))
-            made.append(ctx.mesh(
-                name=f"gh_fur_{label}_fan_{name}", v=np.asarray(verts, dtype=float), fs=faces,
-                mats=mats[shade], weights="head", uv=np.asarray(uvs, dtype=float), outline=0.0,
-                fine=0, normals="keep", crease=None,
-            ))
-        return made
+        tile = (u1-u0)/len(_FAN_LAYERS)
+        inner = np.clip(-u, 0., 1.)
+        wave = np.sin(math.pi*v)
+        wave[-1] = 0.
+        for i, (name, shade, gain, shift, base, rise, crest, lo, hi, lobes) in enumerate(_FAN_LAYERS):
+            field = _lobe_field(u, lobes)
+            start = base + rise*np.abs(u)**1.8 + .035*inner**1.5 + .020*inner**2.5
+            end = crest - .026*u*u + max(h for _, _, h in lobes)*field
+            t = start + (end-start)*v
+            span = .76 - .45*np.clip((t-.24)/.50, 0., 1.)**1.35
+            q = -.065 + .090*t + shift + (u+.25*inner)*gain*span
+            ridge = .18 + .82*field**.80*(.72+.28*wave**.6)
+            lift = lo + (hi-lo)*wave**.72*ridge
+            panel = _sheet(side, t, q, lift, u0 + i*tile + tile*(.006+.988*(.5+.5*u)),
+                           v0+(v1-v0)*(.006+.988*v))
+            yield f"gh_fur_{label}_fan_{name}", panel, back if shade == "back" else front, 0, "keep"
 
 
-    # ---------------------------------------------------------------------------
-    # Entry point kept compatible with gemini.parts.gemini
-    # ---------------------------------------------------------------------------
-    def build(ctx: Ctx) -> None:
-        shell_mat, lining_mat, fluff_mat, fluff_back_mat = _materials()
-        fluff_mats = {"front": fluff_mat, "back": fluff_back_mat}
-        names: list[str] = []
-        for side, label in ((1.0, "L"), (-1.0, "R")):
-            names.append(_make_shell(ctx, side, label, shell_mat).name)
-            names.append(_make_lining(ctx, side, label, lining_mat).name)
-            names.extend(o.name for o in _make_fluff_sheet(ctx, side, label, fluff_mats))
-        stats = {
-            "objects": names,
-            "atlas": str(ATLAS_FILE),
-            "atlas_size": [ATLAS_SIZE, ATLAS_SIZE],
-            "atlas_packed": bool(bpy.data.images.load(str(ATLAS_FILE), check_existing=True).packed_file),
-            "shell": "open-rooted thick triangle, rounded rolled rim, concave front, convex back",
-            "fur_layers": ["fan_back", "fan_mid", "fan_front", "fan_accent"],
-            "weights": "head",
-        }
-        if hasattr(ctx, "gemini_manifest"):
-            ctx.gemini_manifest.setdefault("parts", {})["ears"] = stats
-        ctx.ears_v6_stats = stats
+    def _roll_depth(rows, support, clearance):
+        """按逐环前向运距求滚边场。端部受发髻制约，微小的环间交叉也约束相邻两环。"""
+        h = rows[:, 0, 2]
+        inner = np.abs(rows[:, :, 0]).min(axis=1)
+        width = np.ptp(rows[:, :, 0], axis=1)
+        if np.any(width <= 0.) or np.any(np.diff(h) <= 0.) or np.any(np.ptp(rows[:, :, 2], axis=1)):
+            raise ValueError("耳壳横环必须等高且逐次上升")
+
+        def weights(x, z):
+            dx = np.abs(x) - np.interp(z, h, inner)
+            span = np.interp(z, h, width)
+            roll = 1. - _ss(0., 20. + .32*span, dx - 4.)
+            curl = (1. - (1.-np.clip(dx/span, 0., 1.))**2.4)*_ss(0., 1., 1.-(z-h[0])/18.)
+            return roll, curl
+
+        def limits(row):
+            # 映射为法向净空后再限制掠射角；只有最近的前表面可以承重。
+            cap = np.full(len(row), 100.)
+            for j, (x, y, z) in enumerate(row):
+                for tree in support:
+                    hit, normal, _, _ = tree.ray_cast((x, -200., z), (0., 1., 0.))
+                    if hit is not None:
+                        cap[j] = min(cap[j], hit.y-y-clearance/max(.12, abs(normal.y)))
+            return cap
+
+        roll, curl = weights(rows[:, :, 0], rows[:, :, 2])
+        raw = np.array([limits(row) for row in rows])
+        foot = min(19., np.min(raw.min(axis=1) + 1.36*(h-h[0])))
+        outer = curl[0] > .1
+        turn = np.clip(np.min((raw[0, outer]-foot)/curl[0, outer]), 0., 6.)
+        cap = raw - turn*curl
+        bound = np.min(np.where(roll > .01, cap/np.maximum(roll, .01), 100.), axis=1)
+        bound = np.minimum(bound, 19.*(1.-_ss(0., 35., h-h[0])))
+        bound[0] = min(foot, bound[0])
+
+        constraints = []
+        for i in range(len(h)-1):
+            for t in (.2, .4, .6, .8):
+                a, b = (1.-t)*roll[i], t*roll[i+1]
+                cap = limits((1.-t)*rows[i] + t*rows[i+1]) - turn*((1.-t)*curl[i] + t*curl[i+1])
+                for j in np.flatnonzero((a+b > .01) & (a*bound[i] + b*bound[i+1] > cap)):
+                    constraints.append((i, a[j], b[j], cap[j]))
+
+        # 二阶差分抑制环间折角；每一步都投影回支承半空间。
+        q = bound.copy()
+        for _ in range(100):
+            d = q[2:] + q[:-2] - 2.*q[1:-1]
+            grad = q - bound
+            grad[2:] += 2.*d
+            grad[:-2] += 2.*d
+            grad[1:-1] -= 4.*d
+            q = np.minimum(bound, q - .029*grad)
+            q[0] = bound[0]
+            for i, a, b, limit in constraints:
+                excess = a*q[i] + b*q[i+1] - limit
+                if excess > 0.:
+                    k = excess/(a*a+b*b)
+                    q[i] -= k*a
+                    q[i+1] -= k*b
+        if not np.all(np.isfinite(q)) or np.max(np.abs(q)) > .25*(h[-1]-h[0]):
+            raise ValueError("发束超出耳根可用行程")
+
+        def depth(points):
+            x, _, z = points.T
+            w, u = weights(x, z)
+            return w*np.interp(z, h, q, right=0.) + u*turn
+        return depth
 
 
-    __all__ = ["build"]
+    def _seat(panels, supports, roots):
+        # 耳壳及附着层一次求解。仅当真实三角面穿入时，才让远处前发参与约束。
+        shell = panels[0][1].mm[:-1].reshape(_ROWS, -1, 3)
+        indices = [metal.triangles(piece.faces) for _, piece, *_ in panels]
+        active = list(roots)
+        for gap in (.20, .32, .50):
+            depth = _roll_depth(shell, active, gap)
+            pending, hits = [], set()
+            for (_, piece, *_), triangles in zip(panels, indices, strict=True):
+                p = piece.mm.copy()
+                p[:, 1] += depth(p)
+                tree = mesh_io.surface_tree(p, triangles)
+                hits.update(k for k, obstacle in supports.items() if tree.overlap(obstacle))
+                pending.append(p)
+            if not hits:
+                return pending
+            active.extend(t for k, t in supports.items() if k in hits and t not in active)
+        raise ValueError(f"耳座与支承面相交：{sorted(hits)}")
+
+
+    def build(ctx: Ctx):
+        """发根定形后读取头壳与发束，先拟合两边全部裁片，再各生成一次。"""
+        prefixes = tuple(design.current()["hair_prefixes"])
+        supports = {o.name: metal.support([o.data], scale=1000.) for o in ctx.objs
+                    if o.type == "MESH" and (o.name == "head" or o.name.startswith(prefixes))}
+        roots = [supports[k] for k in ("head", "gh_crown", "gh_buns")]
+        mats = _materials()
+        plans = {}
+        for side, label in ((1, "L"), (-1, "R")):
+            panels = list(_panels(side, label, mats))
+            plans[label] = panels, _seat(panels, supports, roots)
+
+        shifts, margins = {}, {}
+        for label, (panels, posed) in plans.items():
+            for i, ((name, piece, mat, fine, normals), p) in enumerate(zip(panels, posed, strict=True)):
+                obj = piece.mount(ctx, name, p, mat, fine, normals)
+                xyz = mesh_io.positions(obj.data)*1000.
+                tree = mesh_io.surface_tree(xyz, mesh_io.triangles(obj.data))
+                hits = {k: len(h) for k, surface in supports.items() if (h := tree.overlap(surface))}
+                if hits:
+                    raise ValueError(f"{name} 成网后与支承面相交：{hits}")
+                shifts[name] = round(float(np.max(np.abs(xyz[:, 1]-piece.mm[:, 1]))), 4)
+                if i == 0:
+                    rings = xyz[:-1].reshape(_ROWS, -1, 3)
+                    margins[label] = [round(min(t.find_nearest(x)[3] for x in row for t in roots), 4)
+                                      for row in rings]
+        return {"objects": list(shifts), "atlas": str(ATLAS_FILE), "atlas_size": [ATLAS_SIZE]*2,
+                "tested_against": list(supports), "ring_min_vertex_gap_mm": margins,
+                "max_abs_y_change_mm": shifts}

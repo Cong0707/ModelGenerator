@@ -5,6 +5,7 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from .kinds import Bools, Floats, Ints
 
     import bpy
@@ -357,6 +358,32 @@ def lamp(owner: bpy.types.Object) -> Lamp:
 def paint(image: bpy.types.Image, colours: Floats) -> None:
     """Write all points of a picture, four numbers each, from the lowest row upwards."""
     cast(_Pixels, cast(object, image.pixels)).foreach_set(colours)
+
+def packed_rgba(
+    name: str, rgba: Floats | Callable[[], Floats], *, space: str, keep: bool = False, update_first: bool = False,
+) -> bpy.types.Image:
+    """Pack a bottom-up RGBA plate; expensive painters may defer rendering until a cache miss."""
+    import bpy
+    import numpy as np
+
+    image = bpy.data.images.get(name)
+    if image is not None:
+        return image
+    pixels = np.ascontiguousarray(rgba() if callable(rgba) else rgba, dtype=np.float32)
+    if pixels.ndim != 3 or pixels.shape[-1] != 4:
+        raise ValueError(f"{name}: expected an H×W×4 plate")
+    h, w = pixels.shape[:2]
+    image = bpy.data.images.new(name, width=w, height=h, alpha=True, float_buffer=False)
+    image.colorspace_settings.name = space
+    paint(image, pixels.ravel())
+    if update_first:
+        image.update()
+    image.pack()
+    if not update_first:
+        image.update()
+    if keep:
+        image.use_fake_user = True
+    return image
 
 def layer(
     data: bpy.types.Mesh | bpy.types.Curves | bpy.types.PointCloud, name: str, kind: Kind, domain: Domain

@@ -9,11 +9,13 @@ from . import cervical, complexion, cranium, design, features, mass, mesh_io, po
 from .controls import Params, FEATURES, CRANIUM, CIRCUMFERENCE, PROPORTION, POSTURE
 
 
-def region(obj, names, hair):
+def region(obj, names, hair, ear_links):
     n = obj.name
+    if n.startswith(ear_links):
+        return "ear_mount"
     if n.startswith(hair):
         return "hair"
-    if n.startswith(("head_", "lash_")) and n.endswith(("_L", "_R")):
+    if n.startswith("head_") and n.endswith(("_L", "_R")):
         return "optic." + n[-1]
     if n == "head" or n.startswith(("head_", "ear.")):
         return "face"
@@ -44,23 +46,19 @@ def _store(data, field, coords):
 
 
 class Surface:
-    """The sculpt, each keyed pose and the painted canvas are absolute; lash offsets are not."""
+    """Move the sculpt, every keyed pose and its normal anchors in the same absolute frame."""
     def __init__(self, obj, part):
         self.obj, self.part = obj, part
-        self.portrait = part in ("hair", "neck", "face", "optic.L", "optic.R")
+        self.portrait = part in ("hair", "neck", "face", "ear_mount", "optic.L", "optic.R")
         self.body = not self.portrait or part in ("neck", "hair")
         mesh = obj.data
         self.base = _read(mesh.vertices)
         self.keys = {k.name: _read(k.data) for k in mesh.shape_keys.key_blocks} if mesh.shape_keys else {}
-        lash = obj.name.startswith("lash_")
-        self.anchors, self.offsets = {}, {}
+        self.anchors = {}
         for a in mesh.attributes:
             if a.domain != "POINT" or a.data_type != "FLOAT_VECTOR":
                 continue
-            if lash and (a.name in ("prof", "profc", "lean", "lift", "flat", "rest")
-                         or a.name.startswith(("far", "round"))):
-                self.offsets[a.name] = mesh_io.positions(mesh, a.name)
-            elif a.name in ("flat", "rest"):
+            if a.name in ("flat", "rest"):
                 self.anchors[a.name] = mesh_io.positions(mesh, a.name)
 
     def write(self, params):
@@ -68,9 +66,9 @@ class Surface:
 
         def fit(points):
             if self.portrait and params.sculpt:
-                points = features.warp(points, params, region=self.part)
+                points = features.warp(points, params, region="face" if self.part == "ear_mount" else self.part)
             if self.portrait and params.cranium:
-                points = cranium.warp(points, params, ear=self.obj.name.startswith("ear."))
+                points = cranium.warp(points, params, ear=self.part == "ear_mount" or self.obj.name.startswith("ear."))
             if self.body and params.volume:
                 points = mass.warp(points, params, region="surface" if self.part in ("neck", "torso") else self.part)
             if params.posture:
@@ -85,8 +83,6 @@ class Surface:
             _store(mesh.shape_keys.key_blocks[name].data, "co", fit(points))
         for name, points in self.anchors.items():
             _store(mesh.attributes[name].data, "vector", fit(points))
-        for name, delta in self.offsets.items():
-            _store(mesh.attributes[name].data, "vector", fit(self.base + delta) - current)
         if self.keys:
             mesh.shape_keys.update_tag()
         mesh.update()
@@ -126,16 +122,27 @@ class Fitting:
         self.previous = Params()
         self.shades = {**design.SKIN_SWATCHES, **design.section("skin_swatches")}
         self.chains = tuple(ctx.chains.values())
+        # These solver links are intentionally not parented in the armature.
+        # If a garment has already posed a chain, keep its solved matrices.
+        # Otherwise the initial head scale must also carry roots, tips and trims.
+        self.hanging = []
+        for chain in self.chains:
+            if chain.parent != "head":
+                continue
+            links = [b for b in rig.pose.bones if b.name.startswith(chain.name + ".")]
+            if links and all(np.allclose(np.asarray(b.matrix_basis), np.eye(4), atol=1e-6) for b in links):
+                self.hanging.extend(b.name for b in links)
         self.transform = rig.matrix_world.copy()
         self.names = design.value("body", "names")
         self.bones = {b.name: (tuple(b.head_local), tuple(b.tail_local)) for b in rig.data.bones}
         self.surfaces = []
         controls = spec["controls"]
+        self.ear_links = tuple(spec.get("ear_links", ()))
         prefixes = ("hair_", *spec.get("hair_prefixes", ()))
         for obj in self.scene.objects:
             if obj.type != "MESH" or obj.parent != rig or not len(obj.data.vertices):
                 continue
-            part = region(obj, self.names, prefixes)
+            part = region(obj, self.names, prefixes, self.ear_links)
             if part == "hair" and not controls.hair:
                 obj.hide_viewport = obj.hide_render = True
             elif matrix or controls.reshape:
@@ -146,10 +153,10 @@ class Fitting:
         from .rig import attach
         rig = self.rig
 
-        def warp(pts):
-            pts = features.warp(pts, params, region="hair") if params.sculpt else pts
+        def warp(pts, *, ear=False):
+            pts = features.warp(pts, params, region="face" if ear else "hair") if params.sculpt else pts
             if params.cranium:
-                pts = cranium.warp(pts, params)
+                pts = cranium.warp(pts, params, ear=ear)
             if params.volume:
                 pts = mass.warp(pts, params, region="joint")
             if params.posture:
@@ -158,6 +165,10 @@ class Fitting:
 
         old = np.asarray(list(self.bones.values()), dtype=float)
         target = warp(old.reshape(-1, 3)).reshape(old.shape)
+        if params.cranium or params.sculpt:
+            follows = [n.startswith(self.ear_links) for n in self.bones]
+            if any(follows):
+                target[follows] = warp(old[follows].reshape(-1, 3), ear=True).reshape(-1, 2, 3)
         bpy.context.view_layer.objects.active = rig
         rig.select_set(True)
         bpy.ops.object.mode_set(mode="EDIT")
@@ -167,7 +178,7 @@ class Fitting:
                 bone.head, bone.tail = a, b
         finally:
             bpy.ops.object.mode_set(mode="OBJECT")
-        attach(rig, (replace(c, pts=warp(c.pts)) for c in self.chains))
+        attach(rig, (replace(c, pts=warp(c.pts, ear=c.name.startswith(self.ear_links))) for c in self.chains))
 
     def place(self, params):
         import bpy
@@ -175,6 +186,9 @@ class Fitting:
         rig = self.rig
         rig.matrix_world = self.transform
         bpy.context.view_layer.update()
+        if self.hanging:
+            from .placement import carry
+            carry(rig, self.hanging, "head")
         floor, crown, chin = _height_limits(self.scene, rig, self.names["leg"].values(), self.simple)
         # The preceding four fields have changed bone lengths and relative volume.
         # Only the residual physical-unit calibration is uniform.
@@ -183,7 +197,7 @@ class Fitting:
         shift = -floor * scale
         relative_head = stature.head_scale(params) if params.proportions else 1.
         if self.simple:
-            relative_head *= 1.36 / 1.08
+            relative_head *= float(rig["head_draft_scale"]) / 1.08
         frame = Matrix.Translation((0., 0., shift)) @ Matrix.Scale(scale, 4)
         rig.matrix_world = frame @ self.transform
         cam = self.original_camera
@@ -199,7 +213,8 @@ class Fitting:
             self.scene.camera.location.z = self.camera["center"][2]
             self.scene.camera.data.ortho_scale = self.camera["span"]
         bpy.context.view_layer.update()
-        return dict(floor_m=floor * scale + shift, crown_m=crown * scale + shift,
+        return dict(hanging_links=len(self.hanging), head_draft_scale=rig.get("head_draft_scale"),
+                    floor_m=floor * scale + shift, crown_m=crown * scale + shift,
                     head_m=(crown - chin) * scale, heads=(crown - floor) / (crown - chin),
                     bind_to_world=scale, sole_before_m=floor, crown_before_m=crown)
 

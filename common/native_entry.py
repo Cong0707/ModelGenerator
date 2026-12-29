@@ -46,7 +46,8 @@ def main():
     foundation.prepare(spec, recipe.parameters(), params)
     design.bind(spec)
     host.reset()
-    production.assemble(spec, recipe, name, pose, out, matrix=args.matrix, head_review=args.bald_head)
+    production.assemble(spec, recipe, name, pose, out, matrix=args.matrix, head_review=args.bald_head,
+                        garment_review=args.inside)
 
 
 if __name__ == "__main__":

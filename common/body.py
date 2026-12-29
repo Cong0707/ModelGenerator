@@ -166,51 +166,52 @@ if NATIVE:
         p = _navel(_surface_point(a[None, :], z[:, None]))
         _grid_mesh(ctx, _NAMES["lower_torso"], p, skin, outline=0.0025, fine=1)
 
-    def _tube(ctx: Ctx, name: str, p0, p1, r0: float, r1: float, bone: str, mat) -> None:
-        """Emit a softly capped arm tube.
-
-        The two extra stations are buried in the shoulder/hand junctions.  Their
-        smoothstep radius ramp removes the flat cut visible at the shoulder and
-        gives the elbow and wrist a continuous round transition.
-        """
+    def _forearm(ctx: Ctx, name: str, p0, p1, r0: float, r1: float, bone: str, mat, sign: int) -> None:
+        """Match all 36 elbow columns from the shoulder. The far end turns into the hand."""
         p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
-        axis_vec = p1 - p0
-        length = float(np.linalg.norm(axis_vec))
-        if length < 1.0e-8:
-            raise ValueError(f"{name} has a zero length centreline")
-        axis = axis_vec / length
-        seed = np.array([0.0, 1.0, 0.0]) if abs(float(axis[1])) < 0.85 else np.array([1.0, 0.0, 0.0])
-        u = unit(np.cross(axis, seed))
-        v = unit(np.cross(axis, u))
-        n = 32
-        cap = min(0.020, 0.10 * length)
-        s = np.linspace(-cap / length, 1.0 + cap / length, 20)
-        centre = p0[None, :] + s[:, None] * axis_vec[None, :]
-        base = r0 + (r1 - r0) * np.clip(s, 0.0, 1.0)
-        left = _ss(-cap / length, 0.0, s)
-        right = 1.0 - _ss(1.0, 1.0 + cap / length, s)
-        blend = left * right
-        radius = 0.0015 + (base - 0.0015) * blend
-        ang = np.arange(n) * 2.0 * math.pi / n
-        rings = [c + (r * np.cos(ang))[:, None] * u + (r * np.sin(ang))[:, None] * v
-                 for c, r in zip(centre, radius, strict=True)]
-        vv = np.concatenate(rings, axis=0)
-        ff = [(i*n+j, i*n+(j+1)%n, (i+1)*n+(j+1)%n, (i+1)*n+j)
-              for i in range(len(rings)-1) for j in range(n)]
-        ff += [tuple(range(n-1, -1, -1)), tuple((len(rings)-1)*n+j for j in range(n))]
-        ctx.mesh(name=name, v=vv, fs=ff, mats=mat, weights=bone, outline=0.0021, fine=1, normals="auto")
+        length = np.linalg.norm(p1 - p0)
+        axis = unit(p1 - p0)
+        u = sign * unit(np.cross(axis, (0., 1., 0.)))
+        v = sign * unit(np.cross(u, axis))
+        cap = min(.020, .10 * length)
+        t = np.linspace(-cap, length + cap, 20)
+        t[:6] = np.linspace(0., t[6], 7)[:-1]
+        radius = r0 + (r1 - r0) * np.minimum(1., t / length)
+        radius += (.0015 - radius) * _ss(length, length + cap, t)
+        a = np.arange(36) * (math.tau / 36.)
+        ray = np.cos(a)[:, None] * u + np.sin(a)[:, None] * v
+        points = p0 + axis * t[:, None, None] + radius[:, None, None] * ray
+        strip, _ = sheet_faces(len(t), len(a), cu=True, flip=sign > 0)
+        final = np.arange(points.size // 3 - len(a), points.size // 3)
+        faces = [*strip.tolist(), final[::-sign].tolist()]
+        ctx.mesh(name=name, v=points.reshape(-1, 3), fs=faces, mats=mat, weights=bone,
+                 outline=.0021, fine=1, normals="keep", crease=0.)
 
+    # A circular envelope for cutting and pose clearance. The surface loft below
+    # this pass resolves the separate calf heads and the patellar transition.
+    from common.leg_line import femur
+    _HIP, _KNEE = next((a, b) for name, _, a, b in BASE if name == "thigh.L")
+    _SECTION = value("body", "femoral")
+    _LEG_START = _KNEE[2] - .220
 
-    # Circular thigh/calf loft, also queried by shoes, garments and pose fitting.
-    _LEG_R_Z = np.array(value("body", "leg_r_z"), float)
-    _LEG_R_V = np.array(value("body", "leg_r_v"), float)
-    _LEG_CX_Z = np.array(value("body", "leg_cx_z"), float)
-    _LEG_CX_V = np.array(value("body", "leg_cx_v"), float)
-    _LEG_CY_Z = np.array(value("body", "leg_cy_z"), float)
-    _LEG_CY_V = np.array(value("body", "leg_cy_v"), float)
-    _LEG_R = PchipInterpolator(_LEG_R_Z, _LEG_R_V)
-    _LEG_CX = PchipInterpolator(_LEG_CX_Z, _LEG_CX_V)
-    _LEG_CY = PchipInterpolator(_LEG_CY_Z, _LEG_CY_V)
+    def _rail(z, column):
+        z = np.asarray(z, dtype=float)
+        upper = femur(z, _HIP, _KNEE, _SECTION)[column]
+        # A short cutting curve between the boot mouth, calf and knee.
+        start, bulge = ((.0446, .0475), (.023, .022), (.0303, .036))[column]
+        end = (*_KNEE[:2], _SECTION["knee"])[column]
+        t = np.clip((z-_LEG_START)/(_KNEE[2]-_LEG_START), 0., 1.)
+        lower = start + (end-start)*t + (bulge-.5*(start+end))*4.*t*(1.-t)
+        return np.where(z < _KNEE[2], lower, upper)
+
+    def _LEG_CX(z):
+        return _rail(z, 0)
+
+    def _LEG_CY(z):
+        return _rail(z, 1)
+
+    def _LEG_R(z):
+        return _rail(z, 2)
 
     # A continuous sweep runs from the clavicle around the acromion to the elbow.
     # Use the bind skeleton for limb endpoints; the profile sets local curvature.
@@ -249,7 +250,7 @@ if NATIVE:
 
     def _shoulder_arm(ctx: Ctx, name: str, side: str, sd: float, mat) -> None:
         """Clavicle-to-elbow skin sweep replacing the capped upper-arm pipe."""
-        n, n_u, n_ext = 36, 48, 6
+        n, n_u = 36, 48
         path, us = _shoulder_path()
         u = np.linspace(0.0, 1.0, n_u)
         x, z = np.interp(u, us, path[:, 0]), np.interp(u, us, path[:, 1])
@@ -266,36 +267,24 @@ if NATIVE:
         across = np.stack((sd * (-tz), np.zeros(n_u), tx), axis=-1)
         rings = [centres[i] + across[i] * (rv[i] * ca)[:, None]
                  + np.array((0.0, 1.0, 0.0)) * (ry[i] * sa)[:, None] for i in range(n_u)]
-        # Distal overlap buried in the forearm tube, along the real bone axis.
-        end_dir = np.array((sd * _SH_AXIS[0], 0.0, _SH_AXIS[1]), float)
-        ext_len = value("body", "elbow_overlap")
-        tip = value("body", "elbow_tip")
-        ext_r = np.sqrt(np.clip(1.0 - (np.linspace(0.0, 1.0, n_ext + 1)[1:] ** 2), 0.0, 1.0))
-        for q, e in zip(np.linspace(0.0, 1.0, n_ext + 1)[1:], ext_r, strict=True):
-            rr = tip + (rv[-1] - tip) * e
-            rings.append(centres[-1] + end_dir * (q * ext_len) + across[-1] * (rr * ca)[:, None]
-                         + np.array((0.0, 1.0, 0.0)) * (rr * sa)[:, None])
         vv = np.concatenate(rings, axis=0)
         n_rings = len(rings)
         root_tip = len(vv)
-        end_tip = root_tip + 1
-        vv = np.concatenate((vv, centres[0][None, :], (centres[-1] + end_dir * ext_len)[None, :]), axis=0)
+        vv = np.vstack((vv, centres[0]))
         fs: list[tuple[int, ...]] = [(i * n + j, i * n + (j + 1) % n, (i + 1) * n + (j + 1) % n, (i + 1) * n + j)
                                      for i in range(n_rings - 1) for j in range(n)]
         fs += [(root_tip, (j + 1) % n, j) for j in range(n)]
-        fs += [(end_tip, (n_rings - 1) * n + j, (n_rings - 1) * n + (j + 1) % n) for j in range(n)]
         if sd < 0:
             fs = [f[::-1] for f in fs]
         # Blend: static shoulder girdle (torso weights) -> upperarm along the arc.
         # The inner (axilla-facing) side of the bend keeps most of its torso
         # weight; that lets the raised display arm stretch the armpit skin instead
         # of swinging it forward through the armhole.
-        uu = np.r_[u, np.ones(n_ext)]
-        w_arm = np.repeat(_ss(_SH_ARM_BLEND[0], _SH_ARM_BLEND[1], uu), n)
-        w_arm = np.r_[w_arm, 0.0, 1.0]
-        ring_u = np.repeat(uu, n)
-        ring_u = np.r_[ring_u, 0.0, 1.0]
-        ring_ca = np.r_[np.tile(ca, n_u + n_ext), 1.0, 1.0]
+        w_arm = np.repeat(_ss(_SH_ARM_BLEND[0], _SH_ARM_BLEND[1], u), n)
+        w_arm = np.r_[w_arm, 0.0]
+        ring_u = np.repeat(u, n)
+        ring_u = np.r_[ring_u, 0.0]
+        ring_ca = np.r_[np.tile(ca, n_u), 1.0]
         gate = _ss(0.22, 0.42, ring_u) * (1.0 - _ss(0.44, 0.56, ring_u))
         w_arm = w_arm * (1.0 - 0.80 * np.clip(-ring_ca, 0.0, 1.0) ** 2 * gate)
         tw = weights(vv)
@@ -310,7 +299,7 @@ if NATIVE:
 
     def _leg(ctx: Ctx, mat, sd: int, side: str) -> None:
         """Circular thigh/calf loft keeping the 44-ring x 36-column leg contract."""
-        z = np.linspace(_LEG_R_Z[0], _LEG_R_Z[-1], 44)
+        z = np.linspace(_LEG_START, _HIP[2], 44)
         leg_loft(ctx, mat, sd, side, z, _LEG_R(z), _LEG_CX(z), _LEG_CY(z))
 
 
@@ -342,5 +331,5 @@ if NATIVE:
         for side, s in (("L", 1.0), ("R", -1.0)):
             forearm = bones["forearm." + side]
             _shoulder_arm(ctx, _NAMES["upperarm"][side], side, s, skin)
-            _tube(ctx, _NAMES["forearm"][side], forearm.head, forearm.tail, *radii, forearm.name, skin)
+            _forearm(ctx, _NAMES["forearm"][side], forearm.head, forearm.tail, *radii, forearm.name, skin, int(s))
             _leg(ctx, skin, int(s), side)

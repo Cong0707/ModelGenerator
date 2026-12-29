@@ -9,38 +9,24 @@ import os
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, final, overload
 
 from . import bow, flower, skirt_net
-from common import stitch
+from common import bl, pleating, stitch
 from common.catmull import smooth_path
-from .skirt_net import (
-    RIM,
-    Bead,
-    Border,
-    Disc,
-    Field,
-    Leaf,
-    Sewing,
-    Stem,
-    Stitch,
-    columns,
-    cord,
-    cord_rows,
-    layout,
-    open_cloth,
-    strips,
-    tape,
-    tape_rows,
-)
+from common.cloth_panels import Net, Patch, Turnover, normals
+from common.flat_pattern import Chart, Cloth, Course, Field, Key, Shape, Spec, drops, lerp, look, rib_field, spec
+from common.gathers import Gathers
+from common.panel_layout import Border, Gauge, envelope
+from common.top_geo import dark, lengths, resample, ss
+from .skirt_net import Bead, Disc, Leaf, Sewing, Stem, Stitch, cord, cord_rows, open_cloth, tape, tape_rows
 from . import top_shape
-from common.top_geo import dark, lengths, resample
 from . import skirt_boot, skirt_paint
 from .skirt_paint import Scale
-from common import bl
 from common.bl import driver, skeleton
 from common.kinds import F32, F64, Ints, Row
 from common.paths import ROOT
 from common.say import say
 
 import numpy as np
+from numpy import radians as rad
 from scipy.interpolate import CubicSpline, PchipInterpolator
 from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
@@ -50,47 +36,12 @@ if TYPE_CHECKING:
 
     import bpy
 
-# what belongs to a height z of the skirt, and the ways to write it down: a number, [(z, value), ...], a function
-type Shape = Callable[[F64], F64]
-type Course = Sequence[tuple[float, float]]
-type Spec = float | Course | Shape
-
 # one blend of bones for a whole piece
 type Blend = list[tuple[str, float]]
 # weights for places 0..1 along a ribbon
 type Hold = Callable[[F64], Weights]
 
 TEX: Final[str] = ROOT + "/tex/skirt"
-
-@overload
-def rad(a: float) -> float: ...
-@overload
-def rad(a: F64) -> F64: ...
-def rad(a: float | F64) -> float | F64:
-    return np.radians(a)
-
-@overload
-def ss(a: float, b: float, x: float) -> float: ...
-@overload
-def ss(a: float, b: float, x: F64) -> F64: ...
-def ss(a: float, b: float, x: float | F64) -> float | F64:
-    x = np.clip((np.asarray(x, float) - a) / (b - a), 0, 1)
-    return x * x * (3 - 2 * x)
-
-@overload
-def lerp(a: float, b: float, t: float) -> float: ...
-@overload
-def lerp(a: F64, b: float | F64, t: float | F64) -> F64: ...
-@overload
-def lerp(a: float, b: F64, t: float | F64) -> F64: ...
-@overload
-def lerp(a: float, b: float, t: F64) -> F64: ...
-def lerp(a: float | F64, b: float | F64, t: float | F64) -> float | F64:
-    return a + (b - a) * t
-
-def look(x: float, xs: F64, ys: F64) -> float:
-    """one value from the table xs -> ys"""
-    return float(np.interp(x, xs, ys))
 
 # ================================================================ body coordinates
 ZT: Final[float] = 1.15  # top of cloth and ribs, hidden inside the corset (see top_shape.waist)
@@ -199,30 +150,7 @@ def rib_weights(phi: Row, z: Row, prune: float = 0.004) -> F32:
     """smooth skinning: cubic B-spline over four neighbouring ribs x two bones along each rib"""
     ph: F64 = np.asarray(phi, float).ravel()
     zs: F64 = np.asarray(z, float).ravel()
-    n = len(ph)
-    k = NK - 1
-    ws = np.zeros((n, NR * k), np.float32)
-    idx = np.arange(n)
-    x = np.clip(rib_s(ph, zs), 0, 1) * k - 0.5
-    i = np.clip(np.floor(x).astype(int), 0, k - 1)
-    j = np.clip(i + 1, 0, k - 1)
-    f = np.clip(x - i, 0, 1)
-    f = f * f * (3 - 2 * f)
-    q = (ph / (2 * math.pi) * NR) % NR
-    r = np.floor(q).astype(int)
-    t = q - r
-    for o, w in (
-        (-1, (1 - t) ** 3 / 6),
-        (0, (3 * t**3 - 6 * t * t + 4) / 6),
-        (1, (-3 * t**3 + 3 * t * t + 3 * t + 1) / 6),
-        (2, t**3 / 6),
-    ):
-        rs = (r + o) % NR
-        np.add.at(ws, (idx, rs * k + i), w * (1 - f))
-        np.add.at(ws, (idx, rs * k + j), w * f)
-    ws[ws < prune] = 0
-    ws /= ws.sum(1, keepdims=True)
-    return ws
+    return rib_field(ph, rib_s(ph, zs), NR, NK - 1, prune)
 
 def _bone(b: int) -> str:
     """name of the bone that column b of rib_weights stands for"""
@@ -241,66 +169,12 @@ def rib_bone(phi: float, z: float) -> str:
     k = NK - 1
     return f"{RIB[round(phi / (2 * math.pi) * NR) % NR]}.{int(np.clip(rib_s(phi, z) * k, 0, k - 1)):02d}"
 
-# ================================================================ cloth sheets
-def spec(v: Spec, z: F64) -> F64:
-    if isinstance(v, (float, int)):
-        return np.full(np.shape(z), float(v))
-    if callable(v):
-        return v(z)
-    a = np.array(sorted(v), float)
-    return np.interp(z, a[:, 0], a[:, 1])
-
-def basis(t: F64, sub: Sequence[int], mode: str) -> tuple[F64, F64]:
-    """interpolation matrix (columns x keys): 'cr' = smooth through the keys, 'lin' = straight between them"""
-    n = len(t)
-    q = np.concatenate([*(np.arange(sub[i]) / sub[i] for i in range(n - 1)), [1.0]])
-    k = np.concatenate([*(np.full(sub[i], i) for i in range(n - 1)), [n - 2]])
-    return basis_at(t, k, q, mode), k + q
-
-def basis_at(t: F64, k: Ints, q: F64, mode: str) -> F64:
-    """the same for any places: q = 0..1 between key k and the next"""
-    n = len(t)
-    ws = np.zeros((len(q), n))
-    i_all = np.arange(len(q))
-    if mode == "lin":
-        ws[i_all, k] = 1 - q
-        ws[i_all, k + 1] = q
-        return ws
-    ts = np.zeros((n, n))  # tangents as linear functions of the keys
-    for i in range(n):
-        if i == 0:
-            ts[0, 0], ts[0, 1] = -1 / (t[1] - t[0]), 1 / (t[1] - t[0])
-        elif i == n - 1:
-            ts[i, i - 1], ts[i, i] = -1 / (t[i] - t[i - 1]), 1 / (t[i] - t[i - 1])
-        else:
-            a, b = t[i] - t[i - 1], t[i + 1] - t[i]
-            ts[i, i + 1] += a / b / (a + b)
-            ts[i, i] += (b / a - a / b) / (a + b)
-            ts[i, i - 1] -= b / a / (a + b)
-    h = t[k + 1] - t[k]
-    h00 = 2 * q**3 - 3 * q**2 + 1
-    h10 = q**3 - 2 * q**2 + q
-    h01 = -2 * q**3 + 3 * q**2
-    h11 = q**3 - q**2
-    ws[i_all, k] += h00
-    ws[i_all, k + 1] += h01
-    ws += (h10 * h)[:, None] * ts[k] + (h11 * h)[:, None] * ts[k + 1]
-    return ws
-
-def grid_normals(ps: F64) -> F64:
-    ns = np.cross(np.gradient(ps, axis=1), np.gradient(ps, axis=0))
-    return ns / (np.linalg.norm(ns, axis=2, keepdims=True) + 1e-12)
-
-@dataclass(slots=True)
-class Key:
-    """A column of a sheet: phi in degrees, d and e (see body), height of the hem, height of the top if it is not that
-    of the sheet."""
-
-    phi: Spec
-    d: Spec
-    hem: float
-    e: Spec = 0.0
-    top: float | None = None
+# Cloth sections use the same chart even if a panel ends below the waist.
+_CHART = Chart(body, np.linspace(.15, ZT, 200), inverse_steps=240)
+_GAUGE = Gauge(segments=24, levels=(.02, .16, .36), smooth=.004, reach=.085,
+               clearance=.002, strip_gap=.0015, strip_limit=2.2)
+_TURN = Turnover(rim=.0011, feather=.0003, steps=4, allowance=.8)
+RIM: Final[float] = _TURN.rim
 
 @dataclass(frozen=True, slots=True)
 class Fold:
@@ -313,159 +187,6 @@ class Fold:
     z0: float
     z1: float
     pe: float = 0.0
-
-@final
-class Cloth:
-    """A sheet of cloth. The order of the keys is the order of the cloth, so phi may run back and forth: that is a
-    fold. sub = quads between neighbouring keys."""
-
-    def __init__(
-        self,
-        keys: Keys,
-        sub: int | Sequence[int] = 4,
-        rows: int = 34,
-        top: float = ZT,
-        mode: str = "cr",
-        pack: float = 1.25,
-        zmin: float = 0.15,
-    ) -> None:
-        self.keys: Keys = keys
-        cols = keys.columns
-        n = len(cols)
-        zz = np.linspace(zmin, ZT, 200)
-        self.zz: F64 = zz
-        self.turns: F64 = np.array([spec(k.phi, zz) for k in cols])
-        self.depths: F64 = np.array([spec(k.d, zz) for k in cols])
-        self.edges: F64 = np.array([spec(k.e, zz) for k in cols])
-        zh = np.array([k.hem for k in cols], float)
-
-        def at(ts: F64) -> F64:
-            return np.array([look(h, zz, p) for h, p in zip(zh, ts)])
-
-        x, _ = body(rad(at(self.turns)), zh, at(self.depths), at(self.edges))
-        ch = np.linalg.norm(np.diff(x[:, :2], axis=0), axis=1)
-        t: F64 = np.r_[0, np.cumsum(np.sqrt(ch + 1e-5))]
-        ws, q = basis(t, [sub] * (n - 1) if isinstance(sub, int) else sub, mode)
-        self.knots: F64 = t
-        self.mode: str = mode
-        self.weights: F64 = ws
-        self.q: F64 = q
-        self.nk: int = n
-        # what the cloth stands off more than its keys say, metres: folds of a place on the body (phi, z) and of a place
-        # in the cloth (u, v)
-        self.drape: Field | None = None
-        self.sag: Field | None = None
-        h = ws @ zh
-        self.zh: F64 = h
-        tt: F64 = np.linspace(0, 1, rows) ** (1 / pack)
-        self.rows: F64 = tt
-        self.tops: F64 = np.array([top if k.top is None else k.top for k in cols], float)
-        tp = np.interp(q, np.arange(n), self.tops)
-        self.z: F64 = tp[:, None] + (h - tp)[:, None] * tt[None]
-        phi, d, e = self.at(self.z)
-        self.phi: F64 = phi
-        self.d: F64 = d
-        self.e: F64 = e
-        p, _ = body(phi, self.z, d, e)
-        self.grid: F64 = p
-        self.normals: F64 = grid_normals(p)
-        self.hem_arc: F64 = lengths(p[:, -1])  # hem arc length of every column
-        self.drops: F64 = _drop(p)
-
-    def at(self, z: F64, w_all: F64 | None = None) -> tuple[F64, F64, F64]:
-        """phi (rad), d, e for z (columns x rows)"""
-        ws = self.weights if w_all is None else w_all
-        x = np.clip((z - self.zz[0]) / (self.zz[1] - self.zz[0]), 0, len(self.zz) - 1.001)
-        i = x.astype(int)
-        f = x - i
-        p = np.zeros(z.shape)
-        d = np.zeros(z.shape)
-        e = np.zeros(z.shape)
-        for k in range(self.nk):
-            w = ws[:, k, None]
-            if np.abs(w).max() < 1e-9:
-                continue
-            for o, t in ((p, self.turns), (d, self.depths), (e, self.edges)):
-                o += w * (t[k][i] * (1 - f) + t[k][i + 1] * f)
-        return rad(p), d, e
-
-    def arc_at(self, q: float) -> float:
-        return float(np.interp(q, self.q, self.hem_arc))  # hem arc length at key number q
-
-    def cell(self, u: F64, v: F64) -> tuple[Ints, F64, Ints, F64]:
-        """place of the cloth coordinates (u, v) in the net the painter knows: columns and rows with their fractions"""
-        x = np.interp(u, self.hem_arc, np.arange(len(self.hem_arc)))
-        i = np.clip(x.astype(int), 0, len(self.hem_arc) - 2)
-        f = x - i
-        c: F64 = self.drops[i] * (1 - f)[:, None] + self.drops[i + 1] * f[:, None]
-        j = np.clip((c > v[:, None]).sum(1) - 1, 0, len(c[0]) - 2)
-        a, b = np.take_along_axis(c, j[:, None], 1)[:, 0], np.take_along_axis(c, j[:, None] + 1, 1)[:, 0]
-        return i, f, j, np.clip((a - v) / np.maximum(a - b, 1e-9), 0, 1)
-
-    def look(self, of: F64, u: F64, v: F64) -> F64:
-        """values (columns x rows) of the painter's net at (u, v)"""
-        i, f, j, g = self.cell(u, v)
-        return lerp(lerp(of[i, j], of[i + 1, j], f), lerp(of[i, j + 1], of[i + 1, j + 1], f), g)
-
-    def height(self, u: float) -> float:
-        """length of the cloth from the hem to its top at u"""
-        return look(u, self.hem_arc, self.drops[:, 0])
-
-    def rise(self, q: F64, z: F64) -> F64:
-        """distance v from the hem of the places at key coordinate q and height z"""
-        x = np.interp(q, self.q, np.arange(len(self.q)))
-        i = np.clip(x.astype(int), 0, len(self.q) - 2)
-        a, b = (np.array([look(-h, -self.z[k], self.drops[k]) for h, k in zip(z, i + o)]) for o in (0, 1))
-        return lerp(a, b, x - i)
-
-    def place(self, u: F64, v: F64) -> tuple[F64, F64, F64]:
-        """points of the cloth at (u, v), their angle (rad) and height"""
-        i, f, j, g = self.cell(u, v)
-        q = lerp(self.q[i], self.q[i + 1], f)
-        k = np.clip(q.astype(int), 0, self.nk - 2)
-        ws = basis_at(self.knots, k, q - k, self.mode)
-        tp = np.interp(q, np.arange(self.nk), self.tops)
-        h = lerp(self.zh[i], self.zh[i + 1], f)
-        z = tp + (h - tp) * lerp(self.rows[j], self.rows[j + 1], g)
-        p, d, e = (x[:, 0] for x in self.at(z[:, None], ws))
-        if self.drape:
-            e = e + self.drape(p, z)
-        if self.sag:
-            e = e + self.sag(u, v)
-        return body(p, z, d, e)[0], p, z
-
-    def inv(self, phi: F64, z: F64, q0: int, q1: int) -> F64:
-        """key coordinate of the layer between keys q0..q1 at angle phi (deg), height z"""
-        qq = np.linspace(q0, q1, 240)
-        ws = np.stack([np.interp(qq, self.q, self.weights[:, k]) for k in range(self.nk)], 1)
-        out: list[float] = []
-        for p, h in zip(phi, z):
-            f = np.degrees(self.at(np.full((len(qq), 1), h), ws)[0][:, 0])
-            o = np.argsort(f)
-            out.append(look(p, f[o], qq[o]))
-        return np.array(out)
-
-    def slope(self, q0: int, q1: int) -> float:
-        """mean rise of the hem (radians) between two keys"""
-        i, j = (int(np.argmin(abs(self.q - q))) for q in (q0, q1))
-        x, y, z = (float(q) for q in self.grid[j, -1] - self.grid[i, -1])
-        return math.atan2(z, np.hypot(x, y))
-
-    def ink(self) -> F64:
-        """line weight per vertex: fold edges fade in where the fold begins, everything gets finer towards the waist"""
-        lw = self.keys.lw
-        t = np.linspace(0, 1, len(self.z[0]))[None]
-        w = np.zeros(self.z.shape)
-        a = np.clip(self.weights, 0, 1)
-        a = a / a.sum(1, keepdims=True)
-        for k in range(self.nk):
-            w += a[:, k, None] * (np.clip(lw[k](self.z), 0, 1) ** 0.7 if k in lw else 1.0)
-        return np.clip(w * (0.22 + 0.78 * ss(0, 0.75, t)), 0, 1)
-
-def _drop(ps: F64) -> F64:
-    """way down to the lower edge from every point of a sheet"""
-    seg = np.linalg.norm(np.diff(ps, axis=1), axis=2)
-    return np.concatenate([np.cumsum(seg[:, ::-1], 1)[:, ::-1], np.zeros((len(ps), 1))], 1)
 
 # ================================================================ folds as key columns
 @final
@@ -625,12 +346,16 @@ def over_side(sd: int = 1, j: float = 0.0) -> Keys:
     return ks if sd > 0 else mirror(ks)
 
 def over_back() -> Keys:
-    k = Keys()
-    k.add(
+    # Both sides share the outer turn; only the central swag is asymmetric.
+    wing = (
         (160, 0.0275, 0.284),
         (155, 0.0280, 0.280),
         (151.2, 0.0305, 0.274),
         (150.4, 0.0350, 0.269),
+    )
+    k = Keys()
+    k.add(
+        *wing,
         (152.4, 0.0385, 0.2655),
         (159.5, 0.0345, 0.260),
         (166.5, 0.0405, 0.256),
@@ -642,10 +367,7 @@ def over_back() -> Keys:
         (195, 0.0415, 0.256),
         (201, 0.0345, 0.260),
         (207.2, 0.0385, 0.2655),
-        (209.6, 0.0350, 0.269),
-        (208.8, 0.0305, 0.274),
-        (205, 0.0280, 0.280),
-        (200, 0.0275, 0.284),
+        *((360 - phi, d, hem) for phi, d, hem in reversed(wing)),
     )
     return k
 
@@ -679,6 +401,20 @@ def pleats(
         ks.add((p, d, z))
         sub.append(m)
 
+    def turn(p: float, entering: bool) -> None:
+        """Trace a knife fold in either direction, starting or ending at its buried lip."""
+        side = 1 if entering else -1
+        lip = p + side * ov
+        section = (
+            (lip, lo, step, 1),
+            (lip + side * 0.25, lo + 0.0016, step, 1),
+            (lip - side * 0.4, lo + 0.0032, step * 0.7, 2),
+            (p + side * 0.35, hi * 0.62, 0.001, 1),
+            (p, hi * 0.80, 0.0005, 1),
+        )
+        for angle, depth, dz, quads in (section if entering else reversed(section)):
+            add(angle, depth, zh(p) + dz, quads)
+
     ns = len(bounds) - 1
     for k in range(ns):
         a, b = bounds[k], bounds[k + 1]
@@ -686,11 +422,7 @@ def pleats(
         he = types[k + 1] == "R"
         w = b - a
         if hs and k > 0:  # inner turn of the previous pleat, return, top edge
-            add(a + ov, lo, zh(a) + step, 1)
-            add(a + ov + 0.25, lo + 0.0016, zh(a) + step, 1)
-            add(a + ov - 0.4, lo + 0.0032, zh(a) + step * 0.7, 2)
-            add(a + 0.35, hi * 0.62, zh(a) + 0.001, 1)
-            add(a, hi * 0.80, zh(a) + 0.0005, 1)
+            turn(a, entering=True)
             add(a + 0.3, hi * 0.96, zh(a), 1)
         u = np.linspace(0, 1, n + 1)
         u = u if k == 0 else u[1:] if hs else u
@@ -709,11 +441,7 @@ def pleats(
             )
         faces.append(Pleat(i0, len(ks) - 1, hs, he))
         if he and k < ns - 1:
-            add(b, hi * 0.80, zh(b) + 0.0005, 1)
-            add(b - 0.35, hi * 0.62, zh(b) + 0.001, 1)
-            add(b - ov + 0.4, lo + 0.0032, zh(b) + step * 0.7, 2)
-            add(b - ov - 0.25, lo + 0.0016, zh(b) + step, 1)
-            add(b - ov, lo, zh(b) + step, 1)
+            turn(b, entering=False)
     return ks, sub[:-1], faces
 
 # the pleats of the front: their edges in degrees, and which side lies on top there (see pleats)
@@ -739,7 +467,7 @@ def front_sheet() -> tuple[Cloth, list[Pleat]]:
         if isinstance(p, (float, int)) and isinstance(d, (float, int)) and abs(p) >= 33:
             k.d = lerp(d, 0.0022 + 0.16 * d, min(1, (abs(p) - 33) / 3))
         k.e = lift
-    return Cloth(ks, sub, rows=30, mode="lin", pack=1.1), faces
+    return Cloth(_CHART, ks, sub, rows=30, mode="lin", pack=1.1), faces
 
 def _pleat_columns(k: int, full: float) -> Sequence[tuple[float, float, float]]:
     """columns of the face of pleat k from its left to its right: place 0..1, height 0..1, hem in millimetres"""
@@ -802,34 +530,42 @@ def front_form(faces: Sequence[skirt_paint.Face]) -> Cloth:
         us.append(u)
         sub.append(m)
 
-    def tuck(p: float, m: slice) -> None:
-        """under the side panels, where the pleats lie flat, the inner turn does not show below the hem"""
-        if abs(p) > 33:
-            ks[m] = [(a, d, z + 0.009) for a, d, z in ks[m]]
+    def turn(edge: int, h: float, entering: bool) -> None:
+        """Mirror one rounded return, keeping the painted intervals in forward order."""
+        p = PLEATS[edge]
+        lo = low[edge]
+        width = min(ov[edge], 0.55 * (PLEATS[edge + 1] - p))
+        section = (
+            (0.10, 0.05, 3.2 * 1e-3, 3),
+            (0.72, 0.00, 3.6 * 1e-3, 2),
+            (0.97, 0.10, 3.4 * 1e-3, 2),
+            (0.80, 0.26, 3.0 * 1e-3, 2),
+            (0.32, 0.38, 0.0018, 2),
+        )
+        marks = (0.08, 0.30, 0.46, 0.60, 0.80) if entering else (0.20, 0.40, 0.54, 0.70, 0.92)
+        for j, t in enumerate(marks):
+            i = j if entering else len(section) - 1 - j
+            x, y, dz, m = section[i]
+            # The first three inner keys rise out of sight under the side panels.
+            z = zh(p) + dz
+            if abs(p) > 33 and i < 3:
+                z += 0.009
+            u = lerp(faces[edge - 1].end, faces[edge].start, t)
+            add(p + width * x if entering else p - width * x, lo + (h - lo) * y, z, u, m)
 
     for k, face in enumerate(faces):
         a, b = PLEATS[k], PLEATS[k + 1]
         w = b - a
         h = crest[k]
         if ON_TOP[k] == "L" and k > 0:  # the cloth turns under this pleat and comes back to its edge
-            lo, o = low[k], min(ov[k], 0.55 * w)
-            for x, y, z, m in ((0.10, 0.05, 3.2, 3), (0.72, 0.0, 3.6, 2), (0.97, 0.10, 3.4, 2), (0.80, 0.26, 3.0, 2)):
-                add(a + o * x, lo + (h - lo) * y, zh(a) + z * 1e-3, 0, m)
-            add(a + o * 0.32, lo + (h - lo) * 0.38, zh(a) + 0.0018, 0, 2)
-            us[-5:] = [lerp(faces[k - 1].end, face.start, x) for x in (0.08, 0.30, 0.46, 0.60, 0.80)]
-            tuck(a, slice(-5, -2))
+            turn(k, h, entering=True)
         lo = low[k + 1 if ON_TOP[k] == "L" else k]
         for t, y, z in _pleat_columns(k, full[k]):
             p = a + w * t
             add(p, lo + (h - lo) * y, zh(p) + z * 1.35e-3 + drop[k], lerp(face.start, face.end, t), 3)
         if ON_TOP[k + 1] == "R" and k < n - 1:
-            lo, o = low[k + 1], min(ov[k + 1], 0.55 * (PLEATS[k + 2] - b))
-            add(b - o * 0.32, lo + (h - lo) * 0.38, zh(b) + 0.0018, 0, 2)
-            for x, y, z, m in ((0.80, 0.26, 3.0, 2), (0.97, 0.10, 3.4, 2), (0.72, 0.0, 3.6, 2), (0.10, 0.05, 3.2, 3)):
-                add(b - o * x, lo + (h - lo) * y, zh(b) + z * 1e-3, 0, m)
-            us[-5:] = [lerp(face.end, faces[k + 1].start, x) for x in (0.20, 0.40, 0.54, 0.70, 0.92)]
-            tuck(b, slice(-3, None))
-    c = Cloth(Keys([_swaying(p, d, z) for p, d, z in ks]), sub[:-1], rows=44, mode="cr", pack=1.1)
+            turn(k + 1, h, entering=False)
+    c = Cloth(_CHART, Keys([_swaying(p, d, z) for p, d, z in ks]), sub[:-1], rows=44, mode="cr", pack=1.1)
     c.hem_arc = np.maximum.accumulate(np.interp(c.q, np.arange(len(us)), us) + 1e-7 * np.arange(len(c.q)))
     return c
 
@@ -878,19 +614,30 @@ class Woven:
         """ink of a hanging end: full everywhere but on its embroidery"""
         return np.where(np.arange(len(self.points)) < self.own, 1.0, 0.0)
 
-def weave(c: Cloth, u: F64, v: F64, raised: F64, th: float | F64, face: float | F64, sewing: skirt_net.Sewing) -> Woven:
-    """net of the cloth c at (u, v) (columns x rows), with what is sewn on it: `raised` metres high, the embroidery as
-    geometry of its own, and round turned borders"""
-    ps, phi, z = c.place(u.ravel(), v.ravel())
+def _fold_ink(c: Cloth) -> F64:
+    """Thin the line at the waist and fade the edge as each fold relaxes."""
+    weights = np.clip(c.weights, 0, 1)
+    weights = weights / weights.sum(1, keepdims=True)
+    w = np.zeros_like(c.z)
+    for k in range(c.nk):
+        line = c.keys.lw.get(k)
+        w += weights[:, k, None] * (np.clip(line(c.z), 0, 1)**.7 if line else 1.)
+    t = np.linspace(0., 1., c.z.shape[1])[None]
+    return np.clip(w * (.22 + .78 * ss(0., .75, t)), 0., 1.)
+
+def weave(c: Cloth, u: F64, v: F64, raised: F64, th: float | F64, face: float | F64, sewing: Sewing) -> Woven:
+    """Use the same material coordinates for geometry, line attenuation and appliqué."""
+    sample = c.cell(u.ravel(), v.ravel())
+    ps, phi, z = c.place(u.ravel(), v.ravel(), sample)
     base = ps.reshape((*u.shape, 3))
-    ns = skirt_net.normals(base)
+    ns = normals(base)
     top = base + ns * raised[..., None]
-    g = skirt_net.close(top, base, ns, u, v, th, face)
+    g = _TURN.close(top, base, ns, u, v, th, face)
     at = (g.col, g.row)
     phi, z = phi.reshape(u.shape)[at], z.reshape(u.shape)[at]
-    ink = c.look(c.ink(), u.ravel(), v.ravel()).reshape(u.shape)[at]
+    ink = sample.read(_fold_ink(c)).reshape(u.shape)[at]
     n = len(g.points)
-    if (s := skirt_net.sewn(skirt_net.Patch(top, ns, u, v), sewing)) is None:
+    if (s := skirt_net.sewn(Patch(top, ns, u, v), sewing)) is None:
         return Woven(g.points, g.faces, g.mat, g.u, g.v, phi, z, ink, n, None)
     turn: F64 = phi[s.idx]  # across the back the angle jumps by a whole turn
     turn = turn[:, :1] + (turn - turn[:, :1] + math.pi) % (2 * math.pi) - math.pi
@@ -911,7 +658,7 @@ def front_net(info: skirt_paint.FrontInfo, log: Sequence[Stitch]) -> tuple[Cloth
     """white front: rolled hem, a gold thread and two silk cords over it"""
     c = front_form(info.faces)
     low = [RIM, 0.0034, 0.0046, 0.0100, *cord_rows(0.0150, 0.0024), *cord_rows(0.0205, 0.0024), 0.0245, 0.036]
-    u, v = layout(c, columns(c, h0=0.0105, a0=24), low, 24, (), pack=1.12)
+    u, v = _GAUGE.panel(c, .0105, 24, low, 24, (), 1.12)
     h = 0.0005 * (1 - ss(0.0030, 0.0046, v)) + cord(v, 0.0150, 0.0024, 0.0008) + cord(v, 0.0205, 0.0024, 0.0008)
     a, b = info.faces[1].start, info.faces[8].end
 
@@ -988,7 +735,7 @@ def painted_folds(d: skirt_paint.Drape) -> Field:
     return f
 
 def side(edge: skirt_paint.Edge, off: Sequence[float]) -> tuple[Field, Border]:
-    """distance of (u, v) from a side edge of a painted sheet, and the columns skirt_net.layout keeps along it"""
+    """distance of (u, v) from a side edge of a painted sheet, and the columns the gauge keeps along it"""
     x = np.linspace(0, 1.1, 111)
     y = np.array([edge.scale(t) for t in x])
 
@@ -1006,7 +753,7 @@ def black_net(c: Cloth, info: skirt_paint.BlackInfo, log: Sequence[Stitch]) -> W
     from_front, front = side(edges[k], [RIM, *tape_rows(0.0, 0.0086), *cord_rows(0.0176, 0.0026), 0.0215])
     from_back, behind = side(edges[1 - k], [RIM, 0.0024, 0.0040])
     low = [RIM, *tape_rows(0, 0.0082), *tape_rows(0.0163, 0.0230), *cord_rows(0.0302, 0.0020), 0.034, 0.046, 0.064]
-    u, v = layout(c, columns(c, 0.0115, 13), low, 26, [front, behind] if k == 0 else [behind, front], 1.05)
+    u, v = _GAUGE.panel(c, .0115, 13, low, 26, [front, behind] if k == 0 else [behind, front], 1.05)
     o = from_front(u, v)
     h = np.maximum(tape(v, -0.01, 0.0082, 0.0007), tape(o, -0.01, 0.0086, 0.0007))
     h = np.maximum(h, tape(v, 0.0163, 0.0230, 0.0007) * ss(0.0150, 0.0166, o))
@@ -1086,7 +833,7 @@ def over_form(old: Cloth, sd: int) -> Cloth:
     for i, d in CALM.items():
         k = i if sd > 0 else len(ks) - 1 - i
         ks.columns[k] = replace(ks.columns[k], d=d)
-    c = Cloth(ks, 4, rows=36)
+    c = Cloth(_CHART, ks, 4, rows=36)
     c.hem_arc, c.drops = old.hem_arc, old.drops
     return c
 
@@ -1109,7 +856,7 @@ def over_net(old: Cloth, info: skirt_paint.OverInfo, sd: int, log: Sequence[Stit
         0.034,
         0.050,
     ]
-    u, v = layout(c, columns(c, 0.0115, 13), low, 40, [b for _, b in edges], 1.05)
+    u, v = _GAUGE.panel(c, .0115, 13, low, 40, [b for _, b in edges], 1.05)
     h = tape(v, -0.01, 0.0082, 0.0007) + cord(v, 0.0148, 0.0020, 0.0006)
     h = h + tape(v, 0.0170, 0.0199, 0.0006) + cord(v, 0.0218, 0.0016, 0.0006)
     for away, _ in edges:
@@ -1167,7 +914,7 @@ def black_sheet(sd: int) -> Cloth:
 
     for q in ks.columns:
         q.e = lift
-    return Cloth(ks if sd > 0 else mirror(ks), 4, rows=28, top=1.09, pack=1.1)
+    return Cloth(_CHART, ks if sd > 0 else mirror(ks), 4, rows=28, top=1.09, pack=1.1)
 
 def _orange_edge(o: float) -> list[tuple[float, float]]:
     """course of the front edge of the orange panel, o degrees inside it"""
@@ -1201,7 +948,7 @@ def orange_sheet() -> Cloth:
     for k in ks.columns:
         k.d = flat(k.d)
         k.e = lift
-    return Cloth(ks, 4, rows=28, top=1.09, pack=1.1)
+    return Cloth(_CHART, ks, 4, rows=28, top=1.09, pack=1.1)
 
 def orange_form(old: Cloth, info: skirt_paint.OrangeInfo) -> Cloth:
     """the orange panel as it hangs: a long point in front, the hem rises to the side, and there the edge rolls round
@@ -1250,7 +997,7 @@ def orange_form(old: Cloth, info: skirt_paint.OrangeInfo) -> Cloth:
         return 0.0080 * ss(0.46, 0.28, z)
 
     ks.columns = [replace(k, d=covered(k.d), e=lift) for k in ks.columns]
-    c = Cloth(ks, 6, rows=34, top=1.09, pack=1.1)
+    c = Cloth(_CHART, ks, 6, rows=34, top=1.09, pack=1.1)
     # the picture stays where it was: the front keys keep their place, the roll is measured from its edge
     edge = info.drape.folds[0].edge
     x = [0.0, *(c.arc_at(i) for i in range(1, n)), c.arc_at(n + 1), c.arc_at(n + 3.6), c.arc_at(c.nk - 1)]
@@ -1270,7 +1017,7 @@ def orange_net(old: Cloth, info: skirt_paint.OrangeInfo, log: Sequence[Stitch]) 
     rows = [RIM, *tape_rows(0.0, 0.0088), *cord_rows(0.0160, 0.0018), 0.0200]
     from_front, front = side(info.drape.edges[0], rows)
     low = [RIM, *tape_rows(0, 0.0096), *cord_rows(0.0170, 0.0018), 0.0205, 0.030, 0.044]
-    u, v = layout(c, columns(c, 0.0090, 11, vs=(0.01, 0.08, 0.2)), low, 28, [front], 1.05)
+    u, v = _GAUGE.panel(c, .0090, 11, low, 28, [front], 1.05, levels=(.01, .08, .2))
 
     def sag(u: F64, v: F64) -> F64:
         h = np.zeros(u.shape)
@@ -1435,7 +1182,7 @@ def sash_sheet() -> Cloth:
         d=0.0245,
         wave=(0.0022, -0.0008, 0.0026, 0.0, 0.0012),
     )
-    return Cloth(keys, END_SUB, rows=26, top=SASH.top, pack=1.15)
+    return Cloth(_CHART, keys, END_SUB, rows=26, top=SASH.top, pack=1.15)
 
 def tail_sheet(sd: int) -> Cloth:
     k = tail_keys(
@@ -1450,8 +1197,8 @@ def tail_sheet(sd: int) -> Cloth:
         top_u=0.80,
     )
     if sd < 0:
-        return Cloth(mirror(k), END_SUB[::-1], rows=30, top=TAIL.top, pack=1.1)
-    return Cloth(k, END_SUB, rows=30, top=TAIL.top, pack=1.1)
+        return Cloth(_CHART, mirror(k), END_SUB[::-1], rows=30, top=TAIL.top, pack=1.1)
+    return Cloth(_CHART, k, END_SUB, rows=30, top=TAIL.top, pack=1.1)
 
 def otail_sheet(sd: int) -> Cloth:
     e = [(1.17, 0.0080), (1.10, 0.0068), (1.05, 0.0048), (0.6, 0.0046)]
@@ -1490,7 +1237,7 @@ def otail_sheet(sd: int) -> Cloth:
         ],
         folds=[Fold(edge=8, inner=4, up=True, z0=1.0, z1=0.8)],
     )
-    return Cloth(k if sd > 0 else mirror(k), 3, rows=22, top=OTAIL[0], pack=1.1)
+    return Cloth(_CHART, k if sd > 0 else mirror(k), 3, rows=22, top=OTAIL[0], pack=1.1)
 
 # ================================================================ what the painter needs to know about a sheet
 def _scale(c: Cloth, i: int, j: int, along: int) -> Scale:
@@ -1519,7 +1266,7 @@ def drape(c: Cloth) -> skirt_paint.Drape:
             j += sg
         fs.append(skirt_paint.Fold(c.arc_at(f.edge), float(c.hem_arc[j]), min(0.95, (f.z0 - c.zh[i]) * 1.12)))
     fk = {q for f in folds for q in range(min(f.edge, f.inner) - 2, max(f.edge, f.inner) + 3)}
-    dh = np.array([look(k.hem, c.zz, d) for k, d in zip(c.keys.columns, c.depths)])
+    dh = c.hem_depth
     val: list[skirt_paint.Swell] = []
     rid: list[skirt_paint.Swell] = []
     for i in range(1, c.nk - 1):
@@ -1655,7 +1402,7 @@ def sheets() -> dict[str, Big]:
         paint=skirt_paint.tex_front,
     )
     for sd, n, seed in ((1, "L", 1), (-1, "R", 2)):
-        c = Cloth(over_side(sd, 0.0 if sd > 0 else 1.2), 4, rows=36)
+        c = Cloth(_CHART, over_side(sd, 0.0 if sd > 0 else 1.2), 4, rows=36)
         d = drape(c)
         last = len(d.spans) - 1 if sd > 0 else 0
         s_all["over" + n] = Dress(
@@ -1687,7 +1434,7 @@ def sheets() -> dict[str, Big]:
             ),
             paint=skirt_paint.tex_black,
         )
-    c = Cloth(over_back(), 4, rows=36)
+    c = Cloth(_CHART, over_back(), 4, rows=36)
     d = drape(c)
     s_all["overB"] = Dress(
         cloth=c,
@@ -1801,7 +1548,7 @@ def end_net(c: Cloth, end: skirt_paint.EndInfo, trims: Trims, log: Sequence[Stit
     for y, w, _far in trims.threads:
         low += cord_rows(y, w)
     low += [low[-1] + 0.003, low[-1] + 0.012, low[-1] + 0.028]
-    u, v = strips(c, columns(c, 0.0075, 13, vs=(0.02, 0.15, 0.30)), low, 30, lines, 1.05)
+    u, v = _GAUGE.panel(c, .0075, 13, low, 30, lines, 1.05, levels=(.02, .15, .30), split=True)
     h = tape(v, -0.01, trims.lace, 0.0006)
     for y, w, far in trims.threads:
         h = np.maximum(h, cord(v, y, w, 0.0007) * (1 - ss(far - 0.004, far, u)))
@@ -1856,180 +1603,83 @@ def otail_net(c: Cloth, info: skirt_paint.SashInfo, log: Sequence[Stitch]) -> Wo
     )
     return end_net(c, info.end, trims, log)
 
-# ================================================================ underskirt with gathered flounce
-def meander(om: float, tau: F64) -> tuple[F64, F64]:
-    """one period of a hanging gather: x (0..1, may overhang), y (0..1); om = steepest angle in degrees"""
-    t = np.linspace(0, 1, 241)
-    a = rad(om) * np.sin(2 * np.pi * t)
-    x: F64 = np.r_[0, np.cumsum(0.5 * (np.cos(a[1:]) + np.cos(a[:-1])))]
-    y: F64 = np.r_[0, np.cumsum(0.5 * (np.sin(a[1:]) + np.sin(a[:-1])))]
-    x /= x[-1]
-    y = (y - y.min()) / (y.max() - y.min())
-    return np.interp(tau, t, x), np.interp(tau, t, y)
+# ================================================================ gathered underskirt
+SEAM: Final[float] = .092
 
-SEAM: Final[float] = 0.092  # height of the flounce of the underskirt
-WAVES: Final[int] = 54  # its waves
 
-def cover(cl: Sequence[Cloth], clear: float = 0.0066, flare: float = 0.95) -> Callable[[F64, F64], F64]:
-    """how high a layer may stand at (phi, z) without coming through the cloth that lies over it: `clear` metres (its
-    thickness, ink and the give of a step) under the lowest place that shows there; below the hem of that cloth it may
-    open at the slope `flare`.
-    cl: Cloth sheets. -> function(phi rad, z) -> metres above the base surface"""
-    ph = np.arange(-180, 180, 0.5)
-    zz = np.arange(0.46, 0.14, -0.003)
-    qs = np.full((len(ph), len(zz)), -1.0)
-    for c in cl:
-        q = c.d * mth(c.z) + c.e
-        a = (np.degrees(c.phi) + 180) % 360 - 180
-        for i in range(len(a) - 1):
-            for t in np.linspace(0, 1, 7):
-                z: F64 = c.z[i] + (c.z[i + 1] - c.z[i]) * t
-                p: F64 = a[i] + ((a[i + 1] - a[i] + 180) % 360 - 180) * t
-                w: F64 = q[i] + (q[i + 1] - q[i]) * t
-                o = np.argsort(z)
-                j = np.where((zz >= z.min()) & (zz <= z.max()))[0]
-                k = np.round((np.interp(zz[j], z[o], p[o]) + 180) / 0.5).astype(int) % len(ph)
-                np.maximum.at(qs, (k, j), np.interp(zz[j], z[o], w[o]))
-    a_all = np.where(qs < 0, 9.0, qs - clear)
-    # two degrees to both sides: the lower side of a pleat counts
-    a_all = np.min([np.roll(a_all, i, 0) for i in range(-4, 5)], 0)
-    for j in range(1, len(zz)):
-        a_all[:, j] = np.minimum(a_all[:, j], a_all[:, j - 1] + flare * (zz[j - 1] - zz[j]))
-    a_all = np.mean([np.roll(a_all, i, 0) for i in range(-3, 4)], 0)
+@dataclass(frozen=True, slots=True)
+class _Gathered:
+    waves: int
+    divisions: int
+    seed: int
+    spacing: float
+    amplitude: float
+    variation: float
+    bias: float
+    stagger: float
+    root: float
+    low: float
+    high: float
+    release: float
+    rows: F64
 
-    def f(phi: F64, z: F64) -> F64:
-        x = ((np.degrees(phi) + 180) % 360) / 0.5
-        i = np.floor(x).astype(int)
-        u = x - i
-        y = np.clip((zz[0] - z) / 0.003, 0, len(zz) - 1.001)
-        j = y.astype(int)
-        v = y - j
 
-        def g(i_: Ints, j_: Ints) -> F64:
-            return a_all[i_ % len(ph), j_]
+_PETTI = _Gathered(32, 16, 8, .40, .0165, .36, .22, .0045, 46., 60., 86., .85,
+                   np.r_[np.linspace(0., .92, 12), .937, .945, .953, .960, .968, .9965])
+_LIP = _Gathered(54, 22, 5, .20, .0190, .20, .20, .0016, 24., 71., 96., .75,
+                 np.r_[0., .035, .08, .14, np.linspace(.21, .90, 11), .945, .958, .975, .989])
 
-        return lerp(lerp(g(i, j), g(i + 1, j), u), lerp(g(i, j + 1), g(i + 1, j + 1), u), v)
 
-    return f
+def _flounce(pattern: _Gathered, cap: Field | None = None) -> tuple[F64, F64, F64, F64, F64, F64]:
+    """The underlayer averages normals across a duplicate selvage. The free lip
+    uses cyclic differences and dissipates three finer gathers per main fold."""
+    n, m = pattern.waves, pattern.divisions
+    rng = np.random.default_rng(pattern.seed)
+    step, height, skew, stagger = rng.random((4, n)) * 2 - 1
+    w = 1 + pattern.spacing * step
+    edges = np.r_[0., np.cumsum(w)] / w.sum() * 2 * math.pi
+    peaks = pattern.low + (pattern.high - pattern.low) * rng.permutation((np.arange(n) + .5) / n)
+    joined = cap is None
+    run = Gathers(edges, m, peaks, root=pattern.root, power=pattern.release,
+                  shear=.8 * (pattern.bias * skew), endpoint=joined, continuous=not joined)
+    high = run.smooth(pattern.amplitude * (1 + pattern.variation * height))
+    ds = run.smooth(pattern.stagger * stagger)
+    if cap is None:
+        def section(q: float, ph: F64, y: F64) -> tuple[F64, F64]:
+            hem = zhem(ph)
+            z = lerp(hem + 0.435, hem + 0.052 - 0.008 * y + 0.008 * 0.55 + ds, q)
+            d: F64 = lerp(-0.012, -0.034, q) + high * (0.25 + 0.75 * q**1.1) * y
+            return z, d
+    else:
+        x_ = run.grain
+        # fine gathers: their phase and depth wander, their ends lie at different heights
+        ph3 = 2 * np.pi * (3 * x_ + 0.45 * np.sin(2 * np.pi * x_ / n * 7) + 0.30 * np.sin(2 * np.pi * x_ / n * 17 + 1))
+        fine = 0.62 * (1 - np.abs(np.sin(ph3 / 2))) ** 0.8 - 0.31
+        fine_a = 0.0030 * (1 + 0.35 * np.sin(2 * np.pi * x_ / n * 23 + 2))
+        end = 0.46 + 0.14 * np.sin(2 * np.pi * x_ / n * 31) + 0.10 * np.sin(2 * np.pi * x_ / n * 11 + 3)
 
-def under(d: F64, cap: F64, s: float = 0.0012) -> F64:
-    """d, softly limited to cap"""
-    m = np.minimum(d, cap)
-    return m - s * np.log(np.exp(-(d - m) / s) + np.exp(-(cap - m) / s))
+        def section(v: float, ph: F64, y: F64) -> tuple[F64, F64]:
+            hem = zhem(ph)
+            z = lerp(hem + SEAM, hem - 0.009 * y + 0.0045 + ds, v)
+            d: F64 = lerp(0.0015, 0.004, v) + high * (0.10 + 0.90 * ss(0.02, 0.95, v)) * y
+            # Soft ceiling in physical relief, then the finer sewn gathers.
+            limit = cap(ph, z)
+            low = np.minimum(d, limit)
+            s = .0012
+            d = low - s * np.log(np.exp(-(d - low) / s) + np.exp(-(limit - low) / s))
+            d += fine_a * fine * (1 - ss(0., 1., v / end)) * ss(-.02, .05, v)
+            return z, d
 
-class Ruffle(NamedTuple):
-    """Gathers as a closed ring (columns x rows): points, normals, place round the ring in waves, 1 at the seam .. 0 at
-    the hem, angle, height."""
-
-    p: F64
-    n: F64
-    u: F64
-    v: F64
-    phi: F64
-    z: F64
-
-def _random_ring(r: np.random.Generator, n: int, uneven: float) -> F64:
-    """n + 1 angles round the skirt, the steps between them differ by `uneven`"""
-    w = 1 + uneven * (r.random(n) * 2 - 1)
-    return np.concatenate([np.zeros(1), np.cumsum(w)]) / w.sum() * 2 * math.pi
-
-def _per_fold(x: F64, n: int, a: F64) -> F64:
-    """values that belong to the middles of n folds, at the places x (in folds) round the ring"""
-    return np.interp((x - 0.5) % n, np.arange(-1, n + 1), np.concatenate([a[-1:], a, a[:1]]))
-
-def tier() -> Ruffle:
-    """the gathered tier of the petticoat: 32 gathers with 16 columns each. Every fold has its own steepest angle at the
-    hem: 70..88 degrees = a soft wave without a line, more = it lies over its neighbour. The angle is reached evenly, so
-    the lines start at different heights and fan out; the hem rises and falls a little"""
-    n, m = 32, 16
-    r = np.random.default_rng(8)
-    b = _random_ring(r, n, 0.40)
-    amp = 0.0165 * (1 + 0.36 * (r.random(n) * 2 - 1))
-    skew = 0.22 * (r.random(n) * 2 - 1)
-    drop = 0.0045 * (r.random(n) * 2 - 1)
-    steepest = 60 + (86 - 60) * r.permutation((np.arange(n) + 0.5) / n)
-    # the ring closes with its first column
-    tau = np.concatenate([np.tile(np.arange(m) / m, n), np.zeros(1)])
-    k = np.concatenate([np.repeat(np.arange(n), m), [n]])
-    kk = k % n
-    high = _per_fold(k + tau, n, amp)
-    ds = _per_fold(k + tau, n, drop)
-    after: F64 = np.concatenate([b, b[1:2] + 2 * math.pi])[k + 1]
-    v = np.concatenate([np.linspace(0, 0.92, 12), [0.937, 0.945, 0.953, 0.960, 0.968, 0.9965]])
-    ps: list[F64] = []
-    phs: list[F64] = []
-    zs: list[F64] = []
-    for row in v:
-        q = float(row)
-        x = np.zeros(len(tau))
-        y = np.zeros(len(tau))
-        for i in range(n):
-            c = kk == i
-            x[c], y[c] = meander(46 + (steepest[i] - 46) * q**0.85, tau[c])
-        ph: F64 = b[k] + (after - b[k]) * (x + 0.8 * skew[kk] * y * q)
-        hem = zhem(ph)
-        z = lerp(hem + 0.435, hem + 0.052 - 0.008 * y + 0.008 * 0.55 + ds, q)
-        d: F64 = lerp(-0.012, -0.034, q) + high * (0.25 + 0.75 * q**1.1) * y
-        ps.append(body(ph, z, d)[0])
-        phs.append(ph)
-        zs.append(z)
-    grid = np.stack(ps, 1)
-    ns = grid_normals(grid)
-    seam: F64 = ns[0] + ns[-1]
-    ns[0] = ns[-1] = seam / np.linalg.norm(seam, axis=1, keepdims=True)
-    across = np.repeat(np.arange(n * m)[:, None] * n / (n * m), len(v), 1)
-    up = np.tile(1 - v, (n * m, 1))
-    return Ruffle(grid[:-1], ns[:-1], across, up, np.stack(phs, 1)[:-1], np.stack(zs, 1)[:-1])
-
-def ruffle(cap: Field) -> Ruffle:
-    """the gathered flounce of the underskirt, 54 waves. At the seam cord it is drawn into fine gathers, about three for
-    every wave of the hem; each of them runs out at its own height, and what is left are soft waves. No two waves are
-    equal, but they keep one rhythm. cap(phi, z): how high it may stand"""
-    n, m = WAVES, 22
-    r = np.random.default_rng(5)
-    b = _random_ring(r, n, 0.20)
-    amp = 0.0190 * (1 + 0.20 * (r.random(n) * 2 - 1))
-    skew = 0.20 * (r.random(n) * 2 - 1)
-    drop = 0.0016 * (r.random(n) * 2 - 1)
-    om = 71 + 25 * r.permutation((np.arange(n) + 0.5) / n)
-    x_ = np.arange(n * m) / m
-    k = x_.astype(int)
-    tau = x_ - k
-    # fine gathers: their phase and depth wander, their ends lie at different heights
-    ph3 = 2 * np.pi * (3 * x_ + 0.45 * np.sin(2 * np.pi * x_ / n * 7) + 0.30 * np.sin(2 * np.pi * x_ / n * 17 + 1))
-    fine = 0.62 * (1 - np.abs(np.sin(ph3 / 2))) ** 0.8 - 0.31
-    fine_a = 0.0030 * (1 + 0.35 * np.sin(2 * np.pi * x_ / n * 23 + 2))
-    end = 0.46 + 0.14 * np.sin(2 * np.pi * x_ / n * 31) + 0.10 * np.sin(2 * np.pi * x_ / n * 11 + 3)
-    ds, high = _per_fold(x_, n, drop), _per_fold(x_, n, amp)
-    rows = np.concatenate([[0.0, 0.035, 0.08, 0.14], np.linspace(0.21, 0.90, 11), [0.945, 0.958, 0.975, 0.989]])
-    ps: list[F64] = []
-    phs: list[F64] = []
-    zs: list[F64] = []
-    for row in rows:
-        v = float(row)
-        x, y = np.zeros(n * m), np.zeros(n * m)
-        for i in range(n):
-            c = k == i
-            x[c], y[c] = meander(24 + (om[i] - 24) * v**0.75, tau[c])
-        ph: F64 = b[k] + (b[k + 1] - b[k]) * (x + 0.8 * skew[k] * y * v)
-        hem = zhem(ph)
-        z = lerp(hem + SEAM, hem - 0.009 * y + 0.0045 + ds, v)
-        d: F64 = lerp(0.0015, 0.004, v) + high * (0.10 + 0.90 * ss(0.02, 0.95, v)) * y
-        d = under(d, cap(ph, z)) + fine_a * fine * (1 - ss(0.0, 1.0, v / end)) * ss(-0.02, 0.05, v)
-        ps.append(body(ph, z, d)[0])
-        phs.append(ph)
-        zs.append(z)
-    grid = np.stack(ps, 1)
-    up = np.tile(1 - rows, (n * m, 1))
-    across = np.repeat(x_[:, None], len(rows), 1)
-    return Ruffle(grid, skirt_net.normals(grid, ring=True), across, up, np.stack(phs, 1), np.stack(zs, 1))
-
-def ring_uv(net: skirt_net.Net, per: float, size: tuple[float, float]) -> F64:
-    """uv of every loop of a closed ring net on a picture of that size: the last faces run on to `per` instead of back
-    to 0"""
-    u: F64 = net.u[net.faces]
-    u = u + np.where(u < u.max(1, keepdims=True) - per / 2, per, 0.0)
-    return np.stack([u.ravel() / size[0], net.v[net.faces].ravel() / size[1]], 1)
+    fabric = run.loft(pattern.rows, section, lambda ph, z, d: body(ph, z, d)[0])
+    grid = fabric.points.transpose(1, 0, 2).copy()
+    ns = normals(grid, ring=not joined)
+    if joined:
+        seam = ns[0] + ns[-1]
+        ns[0] = seam / np.linalg.norm(seam, axis=1, keepdims=True)
+    length = n * m
+    across = np.repeat(run.grain[:length, None], len(pattern.rows), 1)
+    up = np.tile(1 - pattern.rows, (length, 1))
+    return grid[:length], ns[:length], across, up, fabric.angle.T[:length], fabric.height.T[:length]
 
 def merged(parts: Iterable[tuple[str, Ints, F64]]) -> Weights:
     """weights with one entry for every bone"""
@@ -2061,11 +1711,11 @@ def petticoat(ctx: Ctx, um: bpy.types.Material, v0: F64, f0: Faces, u0: F64, ph0
     im = tex("petti", skirt_paint.tex_petti)
     pm = toon.toon("sk_under_petti", "ivory", image=im, mult=(0.60, 0.475, 0.445), rim_depth=0.55, tones=toon.CLOTH)
     pm = rl(pm, im)
-    n = 32
-    p, ns, u, up, ph, zz = tier()
+    n = _PETTI.waves
+    p, ns, u, up, ph, zz = _flounce(_PETTI)
     v = up * 0.40
     lace = cord(v, 0.0210, 0.0026, 0.0007) + 0.0005 * (1 - ss(0.0010, 0.0030, v))  # cord over the openwork edge
-    net = skirt_net.close(p + ns * lace[..., None], p, ns, u, v, 0.0014, 9.0, ring=True)
+    net = _TURN.close(p + ns * lace[..., None], p, ns, u, v, 0.0014, 9.0, ring=True)
     m = len(p)
     x0, y0, z0 = p[:, 0, 0], p[:, 0, 1], p[:, 0, 2]
     ym, zm = float(y0.mean()), float(z0.mean()) - 0.045
@@ -2097,7 +1747,7 @@ def petticoat(ctx: Ctx, um: bpy.types.Material, v0: F64, f0: Faces, u0: F64, ph0
         fs=np.concatenate([np.array(f0), net.faces + n0, f2 + n0 + n1]),
         mats=[um, pm],
         weights=ws,
-        uv=np.concatenate([u0, ring_uv(net, n, (8.0, 0.40)), np.stack([x.ravel(), y.ravel()], 1)]),
+        uv=np.concatenate([u0, net.loops(n, (8.0, 0.40)), np.stack([x.ravel(), y.ravel()], 1)]),
         outline=0,
         normals="keep",
         mat_idx=[0] * len(f0) + [1] * (len(net.faces) + len(f2)),
@@ -2412,7 +2062,7 @@ def strip(cs: F64, n: F64, w: F64, y: F64, end: Cut | None, ripple: Ripple, at: 
     ws = np.interp(t, ls, w)
     h = np.broadcast_to(ripple(y[:, None], t), t.shape)
     p = f(cs) + f(s_all) * (ws * y[:, None])[..., None] + f(ns) * h[..., None]
-    return p, grid_normals(p), t
+    return p, normals(p), t
 
 def xphi(x: float | F64, z: float | F64, d: float = 0.02, back: bool = False) -> F64:
     """angle (deg) at which the skirt surface d has the given x at height z"""
@@ -2645,10 +2295,10 @@ def tassel(
         mat=[0] * ((n - 1) * m) + [1] * m,
     )
 
-def slip(ps: F64, ns: F64) -> skirt_net.Net:
+def slip(ps: F64, ns: F64) -> Net:
     """a strip of cloth with two sides and round borders all round"""
     u, v = np.meshgrid(np.linspace(0, 1, len(ps)), np.linspace(1, 0, len(ps[0])), indexing="ij")
-    return skirt_net.close(ps, ps, ns, u, v, 0.0014, 9.0, ends=True)
+    return _TURN.close(ps, ps, ns, u, v, 0.0014, 9.0, ends=True)
 
 def ribbon(q: Parts, cs: F64, ns: F64, w: F64, wfn: Hold, end: Cut, ripple: Ripple, sewn: str, rows: int = 14) -> None:
     """closed thin ribbon; wfn(t) -> weights. sewn: 'tail' or 'plain' = which part of the cloth of the hair bow (bow.py)
@@ -2695,10 +2345,10 @@ def tongue(
 
     ps, nn, t = strip(cs, ns, w, y, end, rip, at)
     from_side: F64 = (1 - np.abs(y))[:, None] * we * np.interp(t, np.linspace(0, 1, len(w)), w / we)
-    up = _drop(ps)
+    up = drops(ps)
     h = 0.0006 * np.maximum(1 - ss(edge - 0.0004, edge + 0.0004, from_side), 1 - ss(hem - 0.0004, hem + 0.0004, up))
     across = np.repeat(y[:, None], len(up[0]), 1)
-    net = skirt_net.close(ps + nn * h[..., None], ps, nn, across, up, 0.0013, 9.0, ends=True)
+    net = _TURN.close(ps + nn * h[..., None], ps, nn, across, up, 0.0013, 9.0, ends=True)
     at = (net.col, net.row)
     q.add(
         vs=net.points,
@@ -2770,7 +2420,7 @@ def loop(
 
     ps, _nn, t = strip(cs, ns, w, y, None, rip, places)
     ps = ps + ax * (conc * (y[:, None] ** 2) * (way(t) / ln) ** 3)[..., None]
-    net = slip(ps, grid_normals(ps))
+    net = slip(ps, normals(ps))
     tt = t[net.col, net.row]
     out = way(tt) / ln
     q.add(net.points, net.faces, wfn(out), uv=bow.place(y[net.col], tt, "loop"), dk=0.75 * (1 - ss(0, 0.32, out)))
@@ -2899,10 +2549,10 @@ def bands(ctx: Ctx, pipe: bpy.types.Material, left: Cloth, right: Cloth) -> dict
         x, high = _band_profile(w)
         u, v = hip.across(line, x)
         base, p, zz = (q.reshape((*u.shape, *q.shape[1:])) for q in c.place(u.ravel(), v.ravel()))
-        ns = skirt_net.normals(base)
+        ns = normals(base)
         if (ns[12, -40] @ body(p[12, -40], zz[12, -40])[1]) < 0:  # the columns must run to the other side
             x, base, p, zz, high = (q[::-1] for q in (x, base, p, zz, high))
-            ns = skirt_net.normals(base)
+            ns = normals(base)
         lying: F64 = base + ns * 0.0020
         if joint:
             f = x / w * 0.5 + 0.5
@@ -2911,11 +2561,11 @@ def bands(ctx: Ctx, pipe: bpy.types.Material, left: Cloth, right: Cloth) -> dict
             lying = lerp(lying, _beside_peplum(joint, sr, np.clip(way, sr[0], sr[-1]), f), on[None, :, None])
             gap = np.maximum(0.0020 - ((lying - base) * ns).sum(-1), 0) * ss(0.012, 0.030, t)  # never into the skirt
             lying = lying + ns * gap[..., None]
-            ns = skirt_net.normals(lying)
+            ns = normals(lying)
         outer = lying + ns * high[..., None]
         straps[sd] = Strap(outer.reshape(-1, 3), ns.reshape(-1, 3))
         up = (way - way[0]) / (way[-1] - way[0]) * 0.996 + 0.002
-        net = skirt_net.close(
+        net = _TURN.close(
             ps=outer,
             base=lying,
             ns=ns,
@@ -3486,130 +3136,39 @@ def _bow_end(k: int, xs: Sequence[float], zs: Sequence[float], sd: int, o: float
     return np.stack(ps), unit(np.stack(ns) + np.array([0, 0, 0.3]))
 
 # ================================================================ boots and legs (left side, mirrored for the right)
-# instep line (y,z)
-BF: Final[F64] = np.array(
-    [
-        (-0.1068, 0.0240),
-        (-0.1035, 0.0345),
-        (-0.0945, 0.0450),
-        (-0.0800, 0.0530),
-        (-0.0635, 0.0585),
-        (-0.0490, 0.0635),
-        (-0.0395, 0.0715),
-        (-0.0310, 0.0835),
-        (-0.0230, 0.0965),
-        (-0.0160, 0.1095),
-        (-0.0100, 0.1230),
-        (-0.0050, 0.1380),
-        (-0.0010, 0.1540),
-        (0.0015, 0.1720),
-        (0.0025, 0.1980),
-        (0.0010, 0.2380),
-        (-0.0020, 0.2880),
-        (-0.0040, 0.3250),
-    ]
-)
-# sole / heel / back line
-BG: Final[F64] = np.array(
-    [
-        (-0.1068, 0.0165),
-        (-0.1030, 0.0118),
-        (-0.0920, 0.0108),
-        (-0.0760, 0.0108),
-        (-0.0550, 0.0108),
-        (-0.0300, 0.0115),
-        (-0.0060, 0.0160),
-        (0.0170, 0.0300),
-        (0.0410, 0.0500),
-        (0.0680, 0.0650),
-        (0.0915, 0.0770),
-        (0.1030, 0.0980),
-        (0.1010, 0.1240),
-        (0.0940, 0.1480),
-        (0.0895, 0.1830),
-        (0.0900, 0.2350),
-        (0.0920, 0.2850),
-        (0.0930, 0.3250),
-    ]
-)
-BW: Final[F64] = (
-    np.array(
-        [
-            0.0045,
-            0.0170,
-            0.0292,
-            0.0375,
-            0.0403,
-            0.0398,
-            0.0375,
-            0.0350,
-            0.0338,
-            0.0334,
-            0.0332,
-            0.0326,
-            0.0318,
-            0.0310,
-            0.0312,
-            0.0345,
-            0.0380,
-            0.0400,
-        ]
-    )
-    * 0.955
-)
-BX: Final[float] = 0.0440
+from common import upper_surface as bootform
 
-def boot_pt(k: float | F64, a: float | F64, h: float | F64 = 0.0, full: float | F64 = 0.0) -> F64:
-    """surface of the left boot: k = section number 0..17 (toe .. shaft top), a = angle (90 instep, -90 sole / back, 0
-    outer side), h = height above it; full 0..1: how squarely the leather comes down on the welt and, under the arch,
-    on the sole; the toe grows a little slimmer upwards"""
-    k, a, h = np.broadcast_arrays(np.asarray(k, float), np.asarray(a, float), np.asarray(h, float))
-    i_all = np.arange(18.0)
+# 一站同时定脚背 YZ、鞋底/筒后 YZ 及半宽。十分之一毫米格保留鞋尖和弓腰刻度。
+_LAST_RAILS = np.array([
+    (-1068, 240, -1068, 165, 45), (-1035, 345, -1030, 118, 170),
+    (-945, 450, -920, 108, 292), (-800, 530, -760, 108, 375),
+    (-635, 585, -550, 108, 403), (-490, 635, -300, 115, 398),
+    (-395, 715, -60, 160, 375), (-310, 835, 170, 300, 350),
+    (-230, 965, 410, 500, 338), (-160, 1095, 680, 650, 334),
+    (-100, 1230, 915, 770, 332), (-50, 1380, 1030, 980, 326),
+    (-10, 1540, 1010, 1240, 318), (15, 1720, 940, 1480, 310),
+    (25, 1980, 895, 1830, 312), (10, 2380, 900, 2350, 345),
+    (-20, 2880, 920, 2850, 380), (-40, 3250, 930, 3250, 400),
+], dtype=float) / 10000.
+_LAST_RAILS[:, 4] *= .955
+BX: Final[float] = .044
 
-    def from_(ts: F64) -> F64:
-        return np.stack([_cr(i_all, ts[:, j], k) for j in range(ts.shape[1])], -1)
 
-    f = from_(BF)
-    g = from_(BG)
-    w = _cr(i_all, BW, k)
-    c = (f + g) / 2
-    d = f - g
-    hl = np.linalg.norm(d, axis=-1) / 2
-    d = d / (2 * hl)[..., None]
-    ca, sa = np.cos(rad(a)), np.sin(rad(a))
-    low = np.clip((8 - k) / 3, 0, 1) * (sa < 0)
-    x = w * np.sign(ca) * np.abs(ca) ** lerp(1.0, 0.55, low)
-    y = hl * np.sign(sa) * np.abs(sa) ** lerp(1.0, 0.80, low)
-    # the squarer section keeps the angles, only the radius grows: so nothing that runs across it gets a corner
-    m = 2 + 2.0 * ss(10.6, 7.4, k) * (sa < 0) - 0.18 * ss(7, 5, k) * (sa > 0)
-    g = (np.abs(ca) ** m + np.abs(sa) ** m) ** (-1 / m)
-    x, y = lerp(x, w * ca * g, full), lerp(y, hl * sa * g, full)
-    nx = np.sign(ca) * np.abs(ca) * hl
-    ny = sa * w
-    ls = np.hypot(nx, ny) + 1e-9
-    x = x + h * nx / ls
-    y = y + h * ny / ls
-    return np.stack([BX + x, c[..., 0] + d[..., 0] * y, c[..., 1] + d[..., 1] * y], -1)
+def _section_powers(k, sine):
+    # 外底和腰窝趋方，鞋头向上略收。满帮段按原方位角改半径，横穿的带面没有折角。
+    low = np.clip((8 - k) / 3, 0, 1) * (sine < 0)
+    degree = 2 + 2.*ss(10.6, 7.4, k)*(sine < 0) - .18*ss(7, 5, k)*(sine > 0)
+    return lerp(1., .55, low), lerp(1., .80, low), degree
 
-def _cr(x: F64, y: F64, q: F64) -> F64:
-    i = np.clip(np.floor(q).astype(int), 0, len(x) - 2)
-    f = np.clip(q - i, 0, 1)
 
-    def g(j: Ints) -> F64:
-        return y[np.clip(j, 0, len(y) - 1)]
+_LAST = bootform.RailLast(_LAST_RAILS, BX, _section_powers)
+boot_skin = bootform.Surface(lambda k, a: _LAST.point(k, a, ss(.2, 2.6, k)),
+                             len(_LAST_RAILS) - 1, (.06, .7), extend=.1, normalize=unit)
 
-    b, c = g(i), g(i + 1)
-    a: F64 = np.where(i > 0, g(i - 1), 2 * b - c)
-    d: F64 = np.where(i + 2 <= len(y) - 1, g(i + 2), 2 * c - b)
-    return 0.5 * (2 * b + (c - a) * f + (2 * a - 5 * b + 4 * c - d) * f * f + (3 * b - a - 3 * c + d) * f**3)
 
 def heel_top() -> F64:
-    a_ = np.linspace(0, 2 * np.pi, 33)[:-1]
-    ca, sa = np.cos(a_), np.sin(a_)
-    y1, y2, hx = 0.0440, 0.1030, 0.0250
-    yy = (y1 + y2) / 2 + (y2 - y1) / 2 * np.sign(sa) * np.abs(sa) ** np.where(sa < 0, 0.34, 0.82)
-    xx = hx * np.sign(ca) * np.abs(ca) ** np.where(sa < 0, 0.34, 0.72)
-    return np.stack([BX + xx, yy, _seat(yy)], 1)
+    outline = _heel_outline(np.linspace(0, 2*np.pi, 33)[:-1], .025, (.044 + .103)/2, (.103 - .044)/2, .34)
+    return np.column_stack((outline, _seat(outline[:, 1])))
 
 def _seat(y: F64) -> F64:
     """height of the line on which the heel meets the sole"""
@@ -3621,7 +3180,7 @@ def heel_line() -> list[tuple[float, float]]:
     h = h[h[:, 0] >= BX - 1e-6]
     h = h[np.argsort(h[:, 1])]
     k, a = np.meshgrid(np.linspace(6.5, 12.5, 121), np.linspace(-90, 40, 131), indexing="ij")
-    p = boot_pt(k, a)
+    p = _LAST.point(k, a)
     out: list[tuple[float, float]] = []
     for q in h:
         i = np.argmin(((p - q) ** 2).sum(-1))
@@ -3632,9 +3191,11 @@ def boot_info() -> tuple[F64, F64, skirt_boot.BootInfo]:
     """numbers of the sections the leather is painted for, the way along the boot at each of them, both for the
     painter"""
     ka: F64 = np.r_[np.linspace(0, 2, 6)[:-1], np.linspace(2, 13, 34)[:-1], np.linspace(13, 17, 8)]
-    ls = lengths((_cr2(ka, BF) + _cr2(ka, BG)) / 2)
+    rail = bootform.stations(_LAST_RAILS, ka)
+    ls = lengths((rail[:, :2] + rail[:, 2:4])/2)
     turn = np.linspace(-90, 270, 120)
-    girth = [np.linalg.norm(np.diff(boot_pt(np.full(120, q), turn), axis=0), axis=1).sum() for q in ka]
+    rings = _LAST.point(ka[:, None], turn)
+    girth = np.linalg.norm(np.diff(rings, axis=1), axis=2).sum(axis=1)
     return (
         ka,
         ls,
@@ -3690,8 +3251,7 @@ def vamp_folds(kk: F64, aa: F64) -> F64:
     """height of the folds that the leather throws over the joint when the boot is bent (shape key BEND): three
     valleys across the vamp, wide apart on top, running together at the sides towards the place where the sole bends;
     sharp at the bottom, round between them, the middle one deepest, none like the other"""
-    y = _cr(np.arange(18.0), BF[:, 0], kk)
-    yb = _cr(np.arange(18.0), BG[:, 0], kk)
+    y, yb = np.moveaxis(bootform.stations(_LAST_RAILS[:, (0, 2)], kk), -1, 0)
     u = np.clip((1 - np.sin(rad(aa))) / 1.75, 0, 1)
     s = lerp(y, yb, u * 0.55)
     h = 0 * s
@@ -3786,43 +3346,14 @@ def boot_curve(course: Course, x: F64) -> F64:
     t = np.array(course, float)
     return PchipInterpolator(t[:, 0], t[:, 1], extrapolate=False)(np.clip(x, t[0, 0], t[-1, 0]))
 
-def boot_cap(s: F64) -> F64:
+def boot_cap(angle: F64) -> F64:
     """seam of the toe cap: section at s degrees from the instep"""
+    s = boot_side(angle)
     return 3.55 - np.where(s < 90, np.abs(np.sin(rad(s))), 1.0) ** 2.2 - 0.002 * np.maximum(0, s - 90)
 
-def boot_vamp(s: F64) -> F64:
+def boot_vamp(angle: F64) -> F64:
     """seam where the quarters lie over the vamp"""
-    return boot_curve(VAMP, s)
-
-def boot_skin(k: float | F64, a: float | F64, h: float | F64 = 0.0) -> F64:
-    """the leather of the left boot, h metres above the bare last; above section 17 it goes straight on"""
-    k, a, h = np.broadcast_arrays(np.asarray(k, float), np.asarray(a, float), np.asarray(h, float))
-    q = np.clip(k, 0, 17)
-
-    def at(k: F64, a: F64) -> F64:
-        return boot_pt(k, a, 0.0, ss(0.2, 2.6, k))
-
-    ps = at(q, a)
-    along = at(np.minimum(q + 0.06, 17), a) - at(np.maximum(q - 0.06, 0), a)
-    n = unit(np.cross(along, at(q, a + 0.7) - at(q, a - 0.7)))
-    up: F64 = (at(np.full_like(q, 17), a) - at(np.full_like(q, 16.9), a)) / 0.1
-    return ps + n * h[..., None] + up * np.maximum(k - 17, 0)[..., None]
-
-def boot_across(k: float | F64, a: float | F64) -> F64:
-    """metres per degree round the boot"""
-    return np.linalg.norm(boot_skin(k, a + 1.0) - boot_skin(k, a - 1.0), axis=-1) / 2
-
-def boot_off(seam: Seam, k: F64, a: F64) -> tuple[F64, F64]:
-    """distance of (k, a) from a seam, positive towards the shaft, and metres per section at right angles to it"""
-
-    def on(d: float) -> F64:
-        return boot_skin(seam(boot_side(a + d)), a + d)
-
-    q = seam(boot_side(a))
-    t = unit(on(1.0) - on(-1.0))
-    d: F64 = (boot_skin(q + 0.05, a) - boot_skin(q - 0.05, a)) / 0.1
-    m = np.linalg.norm(d - t * (d * t).sum(-1, keepdims=True), axis=-1)
-    return (k - q) * m, m
+    return boot_curve(VAMP, boot_side(angle))
 
 def _pressed(d: F64, depth: float, rows: Sequence[float]) -> F64:
     """how far rows of stitches, at these distances from an edge, press the leather in"""
@@ -3838,58 +3369,46 @@ def boot_lap(d: F64, t: float, rows: Sequence[float] = (0.0021, 0.0043)) -> F64:
     h = t * np.sqrt(1 - (1 - e) ** 2) - np.where(d < 0, 0.00012 * np.exp(-((d / 0.0008) ** 2)), 0)
     return h - _pressed(d, 0.24 * t, rows)
 
-def boot_folds(k: F64, a: F64, foot: str) -> F64:
-    """height of the folds that walking has left in the ankle: a broad valley with a soft roll on both sides, deepest
-    near the lace panel, running out towards the heel"""
-    ps = boot_skin(k, a).reshape(-1, 3)
-    kk = k.ravel()
-    h = np.zeros(len(ps))
+def _ankle_relief(foot: str):
+    """同一只靴的鞋面、盖片、跟杯共用六条真实曲面折痕及最近点索引。"""
+    tracks = []
     for line, depth, width in BREAKS[foot]:
-        q = boot_seam(line, 400)
-        d, j = cKDTree(boot_skin(q[:, 1], q[:, 0])).query(ps)
-        u = j / 399.0
-        x = d * np.where(kk > q[j, 1], 1, -1) / width
-        # the last one is no longer held by the panel: it fades out to both sides
-        f = np.sin(np.pi * u) ** 1.2 if line[0][0] < 0 else ss(0, 0.30, u) * (1 - ss(0.42, 1, u))
-        # of the same slope on both sides of the line, so that nothing jumps there
-        h += (
-            depth
-            * f
-            * (-1.25 * np.exp(-(x**2)) + (0.42 + 0.10 * np.tanh(x)) * np.exp(-(((np.abs(x) - 1.6) / 1.0) ** 2)))
-        )
-    return h.reshape(np.shape(k))
+        q = bootform.spline(line, 400, scale=(1., 30.), samples=1200)
+        tree = cKDTree(boot_skin(q[:, 1], q[:, 0]))
+        u = np.arange(len(q)) / (len(q) - 1)
+        fade = np.sin(np.pi*u)**1.2 if line[0][0] < 0 else ss(0, .30, u)*(1 - ss(.42, 1, u))
+        tracks.append((tree, q[:, 1], depth*fade, width))
 
-def boot_spline(points: F64, n: int) -> F64:
-    """curve through the points (any dimension), n steps of about equal length"""
-    u = np.concatenate([np.zeros(1), np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1) ** 0.5)])
-    loop = np.allclose(points[0], points[-1])
-    q = CubicSpline(u, points, bc_type="periodic" if loop else "natural")(np.linspace(0, float(u[-1]), 1200))
-    ls = lengths(q)
-    at = np.linspace(0, float(ls[-1]), n)
-    return np.stack([np.interp(at, ls, q[:, k]) for k in range(len(q[0]))], 1)
+    def relief(k: F64, a: F64) -> F64:
+        ps = boot_skin(k, a).reshape(-1, 3)
+        h = np.zeros(len(ps))
+        for tree, sections, amount, width in tracks:
+            d, j = tree.query(ps)
+            x = d*np.where(k.ravel() > sections[j], 1., -1.)/width
+            h += amount[j]*(-1.25*np.exp(-(x*x))
+                            + (.42 + .10*np.tanh(x))*np.exp(-((np.abs(x) - 1.6)**2)))
+        return h.reshape(k.shape)
 
-def boot_seam(line: Course, n: int) -> F64:
-    """the same for a line of (degrees, section): one section counts like thirty degrees"""
-    scale = np.array([1, 30])
-    return boot_spline(np.array(line, float) * scale, n) / scale
+    return relief
 
-def boot_height(k: F64, a: F64, foot: str) -> F64:
+
+def boot_height(k: F64, a: F64, relief: Callable) -> F64:
     """height of the leather that is cut in one with the last: vamp, toe cap over it, quarters over the vamp, the
     tongue lying deeper between them, a strip over the back seam, the band round the top"""
     s = boot_side(a)
     tg = (1 - ss(-0.5, 5, s - boot_curve(TONGUE, k))) * ss(5.8, 6.15, k)
-    dc, _ = boot_off(boot_cap, k, a)
-    dq, _ = boot_off(boot_vamp, k, a)
+    dc, _ = boot_skin.seam(boot_cap, k, a, .05)
+    dq, _ = boot_skin.seam(boot_vamp, k, a, .05)
     h = boot_lap(-dc, 0.0008)
     h = h + boot_lap(dq, 0.0008) * ss(44, 54, s) * (1 - tg)
-    db = (180 - s) * boot_across(k, a)
+    db = (180 - s) * boot_skin.across(k, a)
     h = h + (0.0006 * (1 - ss(0.0024, 0.0032, db)) - 0.0003 * np.exp(-((db / 0.0006) ** 2))) * ss(8.0, 9.0, k)
     h = h - 0.0006 * tg
     # the laces press the tongue in, between them it swells
     e = np.exp(-(((((k - 6.35) / 0.925 + 0.5) % 1 - 0.5) / 0.20) ** 2))
     h = h - 0.00030 * e * tg * ss(6.6, 7.4, k)
     band = boot_lap((k - TOP_BAND) * 0.040, 0.0006, (0.0066,))
-    return h + band * (1 - tg) + boot_folds(k, a, foot) * (1 - 0.8 * tg) * (1 - 0.5 * ss(165, 178, s))
+    return h + band * (1 - tg) + relief(k, a) * (1 - 0.8 * tg) * (1 - 0.5 * ss(165, 178, s))
 
 def boot_bend(k: F64, a: F64) -> F64:
     """the folds of BEND end in front of the laces: these lie on calm leather"""
@@ -3903,11 +3422,10 @@ def boot_eye(k: float | F64) -> F64:
 
 @final
 class BootNet:
-    """collects the pieces of one boot part, built as a left one; `foot` L or R: whose folds it has. The leather is
-    painted for the sections `ka`, which lie `way` metres along the boot"""
+    """同侧各裁片共用折痕和皮面图。凸件按基底赋权，卷边与鞋尖保留弯折态。"""
 
-    def __init__(self, foot: str, ka: F64, way: F64) -> None:
-        self.foot: str = foot
+    def __init__(self, ka: F64, way: F64, relief=None) -> None:
+        self.relief = relief
         self.ka: F64 = ka
         self.way: F64 = way
         self.points: list[F64] = []
@@ -3944,86 +3462,16 @@ class BootNet:
         self.mats += [mat] * len(fs) if isinstance(mat, int) else mat
         self.n += n
 
-    def _paint_at(self, k: F64, a: F64) -> F64:
-        """place in the picture of the leather. .006: the texture filter must not reach round to the other end"""
-        return np.stack([(a + 90) / 360, 0.006 + 0.988 * np.interp(k, self.ka, self.way) / self.way[-1]], -1)
+    def patch(self, k: F64, a: F64, h: F64, line=None, drop=(), *, crown=None) -> None:
+        # 绘稿上下各留过滤边；圆头、盖片与后套三处均按同一个楦面弧长着色。
+        def chart(q, u):
+            v = .006 + .988*np.interp(q, self.ka, self.way)/self.way[-1]
+            return np.stack((u, v), -1)
 
-    def patch(self, k: F64, a: F64, h: F64, line: F64, drop: Sequence[tuple[int, int]] = ()) -> None:
-        """a net over (section, angle) at height h, winding outwards; paint and folds of BEND are those of the place.
-        line: its ink, the last row counts for all that follow; drop: cells that are left out"""
-        nr, nc = len(k), len(k[0])
-        ink = np.concatenate([line, np.repeat(line[-1:], nr - len(line), 0)])
-        ps, base, bent = boot_skin(k, a, h), boot_skin(k, a), boot_skin(k, a, h + boot_bend(k, a))
-        i, j = (x.ravel() for x in np.meshgrid(np.arange(nr - 1), np.arange(nc - 1), indexing="ij"))
-        if drop:
-            keep = ~np.isin(i * nc + j, [x * nc + y for x, y in drop])
-            i, j = i[keep], j[keep]
-        fs, uv = self._cells(k, a, h, ps, i, j)
-        self.add(
-            vs=ps.reshape(-1, 3), fs=fs, uv=uv, under=base.reshape(-1, 3), bent=bent.reshape(-1, 3), line=ink.ravel()
-        )
-
-    def _cells(self, k: F64, a: F64, h: F64, ps: F64, i: Ints, j: Ints) -> tuple[Faces, F64]:
-        """the cells (i, j) of the net ps as quads that wind outwards, and their uv"""
-        nr, nc = len(k), len(k[0])
-        q = np.stack([i, i, i + 1, i + 1], 1)
-        r = np.stack([j, j + 1, j + 1, j], 1)
-        fs = q * nc + r % nc
-        turn: F64 = a[q, r % nc] + 360.0 * (r // nc)
-        turn = turn + np.where(turn.mean(1) < -90, 360, 0)[:, None]
-        uv = self._paint_at(k[q, r % nc], turn)
-        x, y = nr // 2, nc // 3
-        out: F64 = boot_skin(k[x, y], a[x, y], h[x, y] + 0.001) - ps[x, y]
-        if np.cross(ps[x, y + 1] - ps[x, y], ps[x + 1, y] - ps[x, y]) @ out < 0:
-            fs, uv = fs[:, ::-1], uv[:, ::-1]
-        return [tuple(f) for f in fs.tolist()], uv.reshape(-1, 2)
-
-    def shoe(self, k: F64, a: F64, h: F64) -> None:
-        """a net whose columns go once round the boot; its first row closes over the toe in a round cap that goes on
-        with the slope of the leather"""
-        rings = (0.10, 0.36, 0.68)
-        n0 = len(rings)
-        k, a, h = (np.concatenate([x[:1]] * n0 + [x]) for x in (k, a, h))
-        nr, nc = len(k), len(k[0])
-        ps, base, bent = boot_skin(k, a, h), boot_skin(k, a), boot_skin(k, a, h + boot_bend(k, a))
-        first: F64 = ps[n0]
-        second: F64 = ps[n0 + 1]
-        c: F64 = first.mean(0)
-        r0, r1 = (np.linalg.norm(x - x.mean(0), axis=1).mean() for x in (first, second))
-        rise = (second[:, 1].mean() - c[1]) / (r1 - r0) * r0 / 2
-        for i, f in enumerate(rings):
-            ps[i] = c + (first - c) * f - np.array([0, rise * (1 - f * f), 0])
-            base[i] = bent[i] = ps[i]
-        i, j = (x.ravel() for x in np.meshgrid(np.arange(nr - 1), np.arange(nc), indexing="ij"))
-        fs, uv = self._cells(k, a, h, ps, i, j)
-        # the sections of the last end in a small flat oval: every column runs in a smooth arc into the tip
-        flat = ps.copy()
-        m = int((k.max(1) < 1.15).sum())
-        r = np.linalg.norm((ps - ps.mean(1, keepdims=True))[:, :, [0, 2]], axis=2).mean(1)
-        c = np.array([ps[m, :, 0].mean(), ps[n0, :, 1].min() - 0.0002, ps[n0, :, 2].mean()])
-        f = (r[:m] / r[m])[:, None, None]
-        t1: F64 = (ps[m + 1] - ps[m]) / (r[m + 1] - r[m]) * r[m]
-        t0: F64 = (ps[m] - c) * np.array([1.05, 0, 1.05])
-        ps[:m] = (
-            (2 * f**3 - 3 * f**2 + 1) * c
-            + (f**3 - 2 * f**2 + f) * t0
-            + (3 * f**2 - 2 * f**3) * ps[m]
-            + (f**3 - f**2) * t1
-        )
-        base, bent = base + (ps - flat), bent + (ps - flat)
-        ps, base, bent = (x.reshape(-1, 3) for x in (ps, base, bent))
-        c = ps[:nc].mean(0)[None]
-        c[0, 1] = ps[:nc, 1].min()
-        tip: Faces = [(q, (q + 1) % nc, len(ps)) for q in range(nc)]
-        if np.cross(ps[1] - ps[0], c[0] - ps[0])[1] > 0:
-            tip = _turned(tip)
-        self.add(
-            vs=np.concatenate([ps, c]),
-            fs=[*fs, *tip],
-            uv=np.concatenate([uv, np.full((3 * nc, 2), (0.5, 0.006))]),
-            under=np.concatenate([base, c]),
-            bent=np.concatenate([bent, c]),
-        )
+        points, faces, uv, under, bent = bootform.raised_panel(
+            boot_skin, k, a, h, flex=boot_bend, chart=chart, seam=-90., period=360., holes=drop, crown=crown)
+        ink = 1. if line is None else np.concatenate((line, np.repeat(line[-1:], len(k) - len(line), 0))).ravel()
+        self.add(points, faces, uv, under, bent, line=ink)
 
     def out(
         self,
@@ -4081,7 +3529,8 @@ def boot_upper(net: BootNet) -> None:
 
     def at(seam: Seam) -> Callable[[float], F64]:
         """sections of the row that runs beside a seam, d millimetres behind it"""
-        q, m = seam(a0), boot_off(seam, 0.0 * a0, 90 + sign * a0)[1]
+        angle = 90 + sign*a0
+        q, m = seam(angle), boot_skin.seam(seam, 0.*a0, angle, .05)[1]
         return lambda d: q + MM * d / m
 
     cap, vamp = at(boot_cap), at(boot_vamp)
@@ -4111,11 +3560,11 @@ def boot_upper(net: BootNet) -> None:
     # up the shaft: close beside the back seam, few under the lace panels
     back_seam: F64 = (
         180
-        - MM * np.array([0, 1.1, 2.2, 2.7, 3.2, 4.2]) / boot_across(np.clip(k, 8, 17), np.full_like(k, -90.0))[:, :1]
+        - MM * np.array([0, 1.1, 2.2, 2.7, 3.2, 4.2]) / boot_skin.across(np.clip(k, 8, 17), np.full_like(k, -90.0))[:, :1]
     )
     shaft = np.stack([np.interp(r, [*range(6), 41, 44, nh], [*b, 40.0, 16.0, 0.0]) for b in back_seam])
     a = 90 + sign * lerp(a0, shaft, ss(7.6, 9.2, k))
-    h = boot_height(k, a, net.foot)
+    h = boot_height(k, a, net.relief)
     # the edge is turned in over the thickness of the leather and goes down inside; the tongue stands a little higher
     tg = 1 - ss(21, 30, boot_side(a[-1]))
     rs, ho = lerp(0.0015, 0.0009, tg), lerp(0.0014, -0.0006, tg)
@@ -4126,13 +3575,15 @@ def boot_upper(net: BootNet) -> None:
     a = np.concatenate([a, np.repeat(a[-1:], 13, 0)])
     k = np.concatenate([k, kt + rs * np.sin(t) / 0.040, kt - ins / 0.040])
     h = np.concatenate([h, ho - rs + rs * np.cos(t), ho - 2 * rs + 0 * ins])
-    net.shoe(k, a, h)
+    toe = bootform.Crown((.10, .36, .68), join=1.15, axis=1, direction=-1, follow=0,
+                          clearance=.0002, tangent=1.05, uv=(.5, .006))
+    net.patch(k, a, h, crown=toe)
 
-def panel_height(k: F64, a: F64, d: F64, lo: F64, foot: str) -> F64:
+def panel_height(k: F64, a: F64, d: F64, lo: F64, relief: Callable) -> F64:
     """height of the lace panel at the distance d from its edge, which goes down to lo"""
     e = boot_lap(d, 0.0009, ()) / 0.0009
-    seam = (boot_curve(FACING, k) - boot_side(a)) * boot_across(k, a)
-    hi = PANEL + 0.45 * boot_folds(k, a, foot) + boot_lap((k - TOP_BAND) * 0.040, 0.0006, (0.0066,))
+    seam = (boot_curve(FACING, k) - boot_side(a)) * boot_skin.across(k, a)
+    hi = PANEL + 0.45 * relief(k, a) + boot_lap((k - TOP_BAND) * 0.040, 0.0006, (0.0066,))
     hi = hi - _pressed(seam, 0.00022, (0.0021, 0.0043))
     return lerp(lo, hi, e)
 
@@ -4154,7 +3605,7 @@ class _Facing:
         """degrees from the instep; k: section of every column"""
 
         def m(k: F64, s: F64) -> F64:
-            return boot_across(k, 90 - self.g * s)
+            return boot_skin.across(k, 90 - self.g * s)
 
         i, o, e = boot_curve(TONGUE, k)[:6], boot_curve(FACING, k)[-11:], boot_eye(k)
         c0, c1 = i + MM * self.inn / m(k[:6], i), o - MM * self.out / m(k[-11:], o)
@@ -4195,22 +3646,12 @@ def boot_panel(net: BootNet, g: int) -> None:
         k = np.full(nc, 5.9)
         for _ in range(12):
             s = way.degrees(k)
-            k = lerp(k, lobe(s) + MM * d / boot_off(lobe, 0 * s, 90 - g * s)[1], 0.6)
+            scale = boot_skin.seam(lambda a: lobe(boot_side(a)), 0*s, 90 - g*s, .05)[1]
+            k = lerp(k, lobe(s) + MM*d/scale, .6)
         rows.append(k)
     q0 = float(rows[-1][ne : ne + 2].mean())
-    q = [q0]
-    cells: list[tuple[int, int]] = []
-
-    def climb(q: float, z: float) -> list[float]:
-        """rows from the section q up to z, about 3.3 mm apart"""
-        n = max(1, round((z - q) * way.per((z + q) / 2) / 0.0033))
-        return np.linspace(q, z, n + 1)[1:].tolist()
-
-    for e in EYELETS.tolist():
-        q += climb(q[-1], e - MM * HOLE / way.per(e))
-        cells.append((len(arc) - 1 + len(q) - 1, ne))
-        q.append(e + MM * HOLE / way.per(e))
-    q += climb(q[-1], TOP_BAND - 0.08)
+    q, omitted = bootform.pierced_rows(q0, TOP_BAND - .08, EYELETS, MM*HOLE, .0033, way.per)
+    cells = [(len(arc) - 1 + i, ne) for i in omitted]
     by_band = np.array([-0.05, 0.04, 0.15, 0.6, 2.0, 5.0, 6.0, 6.6, 7.2, 9.0, 13.0, 18.0, 22.0])
     q += (TOP_BAND + MM * by_band / 0.040).tolist()
     # above the lobe the rows run level, at the lobe they follow its curve
@@ -4227,7 +3668,7 @@ def boot_panel(net: BootNet, g: int) -> None:
     d[:, -11:] = np.minimum(d[:, -11:], MM * way.out)
     lo = np.interp(np.arange(nc), [0, ne, nc - 1], [-0.0011, -0.0003, 0.0003])[None] * np.ones((len(k), 1))
     lo[: len(arc)] = np.minimum(lo[: len(arc)], -0.0003)
-    h = panel_height(k, a, d, lo, net.foot)
+    h = panel_height(k, a, d, lo, net.relief)
     # over the edge of the boot
     t = rad(np.linspace(0, 115, 7))[1:, None]
     kt = 17 - 0.0014 / 0.040
@@ -4241,8 +3682,9 @@ def boot_counter(net: BootNet) -> None:
     """the stiff piece round the heel, laid over the quarters; the painted rows of stitches run along its edge"""
     # degrees from the back, section: half of the outline, from the breast of the heel round to the back seam
     upper = [(36, 9.3), (47, 10.0), (55.5, 11.0), (56.5, 12.0), (51, 13.0), (40, 13.75), (22, 14.15), (0, 14.25)]
-    outline = boot_seam(upper, 120)
-    lower = boot_seam([(36, 9.3), (34.5, 9.8), (31, 10.05), (25, 10.4), (13, 10.65), (0, 10.7)], 60)
+    outline = bootform.spline(upper, 120, samples=1200, scale=(1., 30.))
+    lower = bootform.spline([(36, 9.3), (34.5, 9.8), (31, 10.05), (25, 10.4), (13, 10.65), (0, 10.7)],
+                            60, samples=1200, scale=(1., 30.))
 
     def on(q: F64) -> F64:
         return boot_skin(q[:, 1], -90 - q[:, 0])
@@ -4260,67 +3702,32 @@ def boot_counter(net: BootNet) -> None:
     u: F64 = np.concatenate([near / width, np.linspace(float(near[-1]) / width, 0.5, 12)[1:]])
     u = np.concatenate([u, (1 - u)[::-1][1:]])
     v: F64 = np.concatenate([np.linspace(0, 1 - float(near[-1]) / height, 17)[:-1], 1 - near[::-1] / height])
-    us, vs = np.meshgrid(u, v)
-
-    def grid(line: PchipInterpolator, x: F64) -> F64:
-        return line(x.ravel()).reshape((*x.shape, 2))
-
-    left, right, top_, foot = grid(f, vs * c), grid(f, 1 - vs * c), grid(f, c + (1 - 2 * c) * us), grid(g, us)
-    c00, c10, c01, c11 = (f(x) for x in (0.0, 1.0, c, 1 - c))
-    ue, ve = us[..., None], vs[..., None]
-    x: F64 = (
-        left * (1 - ue)
-        + right * ue
-        + foot * (1 - ve)
-        + top_ * ve
-        - (c00 * ((1 - ue) * (1 - ve)) + c10 * (ue * (1 - ve)) + c01 * ((1 - ue) * ve) + c11 * (ue * ve))
-    )
+    x = bootform.outlined_panel(f, g, c, u, v)
     k, a = x[..., 1], -90 - x[..., 0]
     d, _ = cKDTree(on(f(np.linspace(0, 1, 6000)))).query(boot_skin(k, a).reshape(-1, 3))
     d = d.reshape(k.shape)
     d[-1] = d[:, 0] = d[:, -1] = 0.0
-    h = boot_height(k, a, net.foot) - 0.0003 + boot_lap(d, 0.0012, (0.0017, 0.0039))
+    h = boot_height(k, a, net.relief) - 0.0003 + boot_lap(d, 0.0012, (0.0017, 0.0039))
     net.patch(k, a, h, boot_ink(d))
-
-def boot_eyelet(c: F64, n: F64) -> tuple[F64, Faces]:
-    """a rolled metal ring that lies on the leather at c with the normal n"""
-    seg, sec = 16, 6
-    n = unit(n)
-    a = unit(np.cross(n, np.array([1.0, 0, 0])))
-    b = np.cross(n, a)
-    q, w = 2 * np.pi * np.arange(seg) / seg, 2 * np.pi * np.arange(sec) / sec
-    e = np.cos(q)[:, None] * a + np.sin(q)[:, None] * b
-    vs: F64 = c + e[:, None] * (0.0021 + 0.00075 * np.cos(w))[None, :, None] + n * (0.0006 * np.sin(w))[None, :, None]
-    vs = vs.reshape(-1, 3)
-    return vs, outw(vs, _closed_rings(seg, sec))
 
 LACE: Final[float] = 0.00145  # half the width of the cord
 
 def boot_lace(net: BootNet, k: F64, a: F64, h: F64, r: float | F64 = LACE, dk: float | F64 = 0.0) -> None:
     """a braided cord whose middle runs h above the last at (k, a); flat where it lies on the leather"""
     sec = 8
-    cs = boot_skin(k, a, h)
-    n = unit(boot_skin(k, a, h + 0.001) - cs)
+    base, up = boot_skin.frame(k, a)
+    cs = base + up*h[:, None]
     t = unit(np.gradient(cs, axis=0))
-    n = unit(n - t * (n * t).sum(1, keepdims=True))
-    b = np.cross(t, n)
+    n = unit(up - t*(up*t).sum(1, keepdims=True))
     m = len(cs)
-    w = 2 * np.pi * (np.arange(sec) + 0.5) / sec
-    rs = np.broadcast_to(np.asarray(r, float), (m,))[:, None, None]
-    tube_: F64 = (
-        cs[:, None] + b[:, None] * rs * np.cos(w)[None, :, None] + n[:, None] * rs * 0.80 * np.sin(w)[None, :, None]
-    )
-    vs = np.concatenate([tube_.reshape(-1, 3), cs[:1] - t[:1] * rs[0] * 0.5, cs[-1:] + t[-1:] * rs[-1] * 0.5])
-    fs = _rings(m, sec)
+    rs = np.broadcast_to(np.asarray(r, float), (m,))
+    tube_ = bootform.cord(cs, np.cross(t, n), n, rs, .80, sec, phase=.5)
+    vs = np.concatenate([tube_.reshape(-1, 3), cs[:1] - t[:1]*rs[0]*.5, cs[-1:] + t[-1:]*rs[-1]*.5])
+    lattice = bootform.quads(m, sec)
+    fs = bootform.corners(lattice, m, sec)
     fs += [((q + 1) % sec, q, m * sec) for q in range(sec)]
     fs += [((m - 1) * sec + q, (m - 1) * sec + (q + 1) % sec, m * sec + 1) for q in range(sec)]
-    way = lengths(cs) / 0.0066
-    uv = [
-        (x / sec, way[y])
-        for i in range(m - 1)
-        for q in range(sec)
-        for x, y in ((q, i), (q + 1, i), (q + 1, i + 1), (q, i + 1))
-    ]
+    uv = bootform.uv_grid(lattice, np.arange(sec + 1)/sec, lengths(cs)/.0066)
 
     def ends(q: F64) -> F64:
         """values of the rings for every vertex"""
@@ -4329,8 +3736,8 @@ def boot_lace(net: BootNet, k: F64, a: F64, h: F64, r: float | F64 = LACE, dk: f
     net.add(
         vs=vs,
         fs=outw(vs, fs),
-        uv=np.concatenate([np.array(uv), np.full((6 * sec, 2), (0.5, 0.5))]),
-        under=ends(boot_skin(k, a)),
+        uv=np.concatenate([uv, np.full((6 * sec, 2), (0.5, 0.5))]),
+        under=ends(base),
         dk=ends(np.broadcast_to(np.asarray(dk, float), (m,))),
         line=0.75,
     )
@@ -4342,29 +3749,26 @@ def boot_lacing(cords: BootNet, eyes: BootNet) -> None:
     for k in rows:
         for g in (1, -1):
             a = 90 - g * boot_eye(k)
-            vs, fs = boot_eyelet(boot_skin(k, a, PANEL + 0.0002), boot_skin(k, a, 0.003) - boot_skin(k, a, 0.001))
-            eyes.add(vs, fs, np.full((len(vs), 2), 0.5), under=np.repeat(boot_skin(k, a)[None], len(vs), 0))
+            base, n = boot_skin.frame(k, a)
+            axis = unit(np.cross(n, np.array([1., 0., 0.])))
+            vs, fs, _, _ = bootform.rolled_loop(base + n*(PANEL + .0002), axis, np.cross(n, axis),
+                                                (.0021, .0021), (.00075, .0006), 16, 6)
+            fs = [(p, s, r, q) for p, q, r, s in fs]
+            eyes.add(vs, outw(vs, fs), np.full((len(vs), 2), .5), under=np.repeat(base[None], len(vs), 0))
     rest = PANEL + 0.80 * LACE
     on = -0.0006 + 0.85 * LACE
 
+    t = np.r_[0., .025, .055, .095, .15, np.linspace(.22, .78, 11), .85, .905, .945, .975, 1.]
+    profile = ((0., .0007, .0015, .0024, .0033, .0046), (-.0002, .0012, .0024, .0030, .0030, rest + .0001))
+    widths = ((0., .0015, .003, .006), (.55, .68, .85, 1.))
+
     def cross(k0: float, k1: float, g: int, over: bool) -> None:
-        # it leaves the ring on the side it goes to, so that two cords have room in one hole
-        d0, d1 = (
-            0.0007 * np.sign(k1 - k0) / np.linalg.norm(boot_skin(q + 0.5, 90.0) - boot_skin(q - 0.5, 90.0))
-            for q in (k0, k1)
-        )
-        t = np.concatenate(
-            [[0, 0.025, 0.055, 0.095, 0.15], np.linspace(0.22, 0.78, 11), [0.85, 0.905, 0.945, 0.975, 1.0]]
-        )
-        k = lerp(float(k0 + d0), float(k1 - d1), t)
         a = lerp(float(90 - g * boot_eye(k0)), float(90 + g * boot_eye(k1)), t)
-        way = lengths(boot_skin(k, a))
-        d = np.minimum(way, way[-1] - way) * 1e3
-        m = float(way[-1]) * 500
-        h = np.interp(d, [0, 0.7, 1.5, 2.4, 3.3, 4.6], [-0.0002, 0.0012, 0.0024, 0.0030, 0.0030, rest + 0.0001])
-        h = lerp(h, on + (1.6 * LACE if over else 0), ss(3.8, m, d))
-        w = LACE * np.interp(d, [0, 1.5, 3.0, 6.0], [0.55, 0.68, 0.85, 1.0])
-        boot_lace(cords, k, a, h, w, dk=0.9 * (1 - ss(0.4, 2.6, d)))
+        k, h, w, d = bootform.crossed_lacing(
+            boot_skin, a, k0, k1, t, guide=90., clearance=.0007, derivative=.5, lift_curve=profile,
+            width_curve=widths, transition=lambda x, span: ss(.0038, span, x),
+            seat=on + (1.6*LACE if over else 0.), gauge=LACE)
+        boot_lace(cords, k, a, h, w, dk=.9*(1 - ss(.0004, .0026, d)))
 
     for i, (k0, k1) in enumerate(pairwise(rows)):
         for g in (1, -1):
@@ -4375,10 +3779,10 @@ def boot_lacing(cords: BootNet, eyes: BootNet) -> None:
 def _shoe_bow(cords: BootNet) -> None:
     """x to the outer side, z up the shaft, both in mm from the knot, and the height above the last"""
     k0 = 15.95
-    mm, mk = float(boot_across(k0, 90.0)) * 1e3, 40.0
+    mm, mk = float(boot_skin.across(k0, 90.0)) * 1e3, 40.0
 
     def free(points: F64, n: int, w: float | F64 = LACE) -> None:
-        ps = boot_spline(points, n)
+        ps = bootform.spline(points, n, samples=1200)
         boot_lace(cords, k0 + ps[:, 1] / mk, 90 - ps[:, 0] / mm, ps[:, 2] * MM, w)
 
     for g, size in ((1, 1.0), (-1, 0.92)):
@@ -4444,8 +3848,9 @@ def boot_sole(net: BootNet) -> None:
     """welt, groove and outsole in one body: a profile that goes round the outline, closed below by rungs from side to
     side"""
     kk = np.linspace(0, 8.9, 420)
-    g = _cr2(kk, BG)
-    w = _cr(np.arange(18.0), BW, kk) + np.interp(kk, [0, 1, 3, 6.6], [0.0026, 0.0026, 0.0020, 0.0009])
+    rail = bootform.stations(_LAST_RAILS, kk)
+    g = rail[:, 2:4]
+    w = rail[:, 4] + np.interp(kk, [0, 1, 3, 6.6], [.0026, .0026, .0020, .0009])
     y = g[:, 0] - np.interp(kk, [0, 0.6, 2.5], [0.0026, 0.0016, 0])
     # under the arch it is drawn in and its edge lies on the leather, up to the breast of the heel, in which it ends
     edge = boot_skin(kk, boot_curve(((5.0, -38), (6.0, -43), (7.0, -48), (8.0, -52.5), (8.9, -56)), kk), 0.0010)
@@ -4489,9 +3894,7 @@ def boot_sole(net: BootNet) -> None:
     c, m = len(x), len(rings)
     # the sole is laid out across: x of the outline is measured from the middle line of the foot
     vs = np.concatenate(rings) + np.array([BX, 0, 0])
-    fs: Faces = [
-        (i * c + j, i * c + j + 1, (i + 1) * c + j + 1, (i + 1) * c + j) for i in range(m - 1) for j in range(c - 1)
-    ]
+    fs = bootform.corners(bootform.quads(m, c, wrap=False), m, c)
     b = (m - 1) * c
     rungs: Faces = [(j, j + 1, c - 2 - j, c - 1 - j) for j in range(n - 2)]
     rungs.append((n - 2, n - 1, n))
@@ -4501,26 +3904,15 @@ def boot_sole(net: BootNet) -> None:
 
 def heel_seat(top_: F64) -> F64:
     """the points of the heel top laid on the leather, as (section, angle)"""
-    ks, turns = np.meshgrid(np.linspace(7.4, 12.5, 160), np.linspace(-170, -10, 161), indexing="ij")
-    i = cKDTree(boot_skin(ks, turns).reshape(-1, 3)).query(top_)[1]
-    k: F64 = ks.ravel()[i]
-    a: F64 = turns.ravel()[i]
-    for _ in range(12):  # from the nearest point of the grid to the exact place
-        slope = np.stack(
-            [(boot_skin(k + 0.02, a) - boot_skin(k - 0.02, a)) / 0.04, boot_skin(k, a + 0.5) - boot_skin(k, a - 0.5)],
-            -1,
-        )
-        r: F64 = np.einsum("nij,ni->nj", slope, top_ - boot_skin(k, a))
-        normal: F64 = np.einsum("nij,nik->njk", slope, slope)
-        s = np.linalg.solve(normal, r[..., None])[..., 0]
-        k, a = k + np.clip(s[:, 0], -0.1, 0.1), a + np.clip(s[:, 1], -3, 3)
-    return gaussian_filter1d(np.stack([k, a], 1), 2.2, axis=0, mode="wrap")
+    q = boot_skin.project(top_, np.linspace(7.4, 12.5, 160), np.linspace(-170, -10, 161),
+                          steps=(.02, .5), limits=(.1, 3.), iterations=12)
+    return gaussian_filter1d(q, 2.2, axis=0, mode="wrap")
 
 def _heel_outline(a: F64, hx: float, cy: float, hy: float, p: float) -> F64:
     """straight front whose corners are the sharper the smaller p is, round back"""
     ca, sa = np.cos(a), np.sin(a)
-    x = np.sign(ca) * np.abs(ca) ** np.where(sa < 0, p, 0.72)
-    y = np.sign(sa) * np.abs(sa) ** np.where(sa < 0, p, 0.82)
+    x = bootform.signed(ca, np.where(sa < 0, p, .72))
+    y = bootform.signed(sa, np.where(sa < 0, p, .82))
     return np.stack([BX + hx * x, cy + hy * y], 1)
 
 def boot_heel(net: BootNet) -> None:
@@ -4536,7 +3928,7 @@ def boot_heel(net: BootNet) -> None:
     foot = _heel_outline(a[:-1], 0.0192, cy, 0.02275, 0.34)
     q = heel_seat(np.column_stack([top_, _seat(top_[:, 1])]))
     # round the back it lies on the counter, not on the quarters
-    under_it = np.maximum(boot_height(q[:, 0], q[:, 1], net.foot), 0) + 0.0008 * (q[:, 0] > 9.3)
+    under_it = np.maximum(boot_height(q[:, 0], q[:, 1], net.relief), 0) + 0.0008 * (q[:, 0] > 9.3)
     hs = np.asarray(gaussian_filter1d(under_it, 2.2, mode="wrap"), float)
     e = unit(np.stack([foot[:, 0] - BX, foot[:, 1] - cy], 1))
     seat = boot_skin(q[:, 0], q[:, 1], hs + 0.0009)
@@ -4567,14 +3959,14 @@ def boot_heel(net: BootNet) -> None:
     for o, h, v in ((0.0, 0.0009, 0.985), (0.0005, 0.0007, 0.99), (0.0008, 0.0002, 0.995), (0.0007, -0.0006, 1.0)):
         ring(boot_skin(q[:, 0], q[:, 1], hs + h) + lip * o, v, 1)
     vs = np.concatenate(rows)
-    fs = _rings(len(rows), n)
-    uv = [[(u[j], v0), (u[j + 1], v0), (u[j + 1], v1), (u[j], v1)] for v0, v1 in pairwise(levels) for j in range(n)]
+    lattice = bootform.quads(len(rows), n)
+    fs = bootform.corners(lattice, len(rows), n)
     fs.append(tuple(range(n))[::-1])
-    uv.append([(j / n, 0.0) for j in range(n)][::-1])
+    uv = bootform.uv_grid(lattice, u, levels).reshape(-1, 4, 2)
+    bottom = np.column_stack((np.arange(n)/n, np.zeros(n)))[::-1]
     if outw(vs, fs)[0] != fs[0]:
-        fs = _turned(fs)
-        uv = [corners[::-1] for corners in uv]
-    corners = np.array([c for face in uv for c in face])
+        fs, uv, bottom = _turned(fs), uv[:, ::-1], bottom[::-1]
+    corners = np.concatenate((uv.reshape(-1, 2), bottom))
     net.add(vs, fs, corners, mat=[*mats, 0], line=np.concatenate(ink))
 
 @dataclass(frozen=True, slots=True)
@@ -4624,11 +4016,12 @@ def leathers(tx: _BootPictures) -> Leathers:
 def boots(ctx: Ctx, gold: bpy.types.Material) -> None:
     ka, way, info = boot_info()
     ms = leathers(boot_tex(info))
-    cords, eyes = BootNet("L", ka, way), BootNet("L", ka, way)
+    cords, eyes = BootNet(ka, way), BootNet(ka, way)
     boot_lacing(cords, eyes)
     keys: list[tuple[bpy.types.ShapeKey, str]] = []
     for sd, n in ((1, "L"), (-1, "R")):
-        upper, sole = BootNet(n, ka, way), BootNet(n, ka, way)
+        relief = _ankle_relief(n)
+        upper, sole = BootNet(ka, way, relief), BootNet(ka, way, relief)
         boot_upper(upper)
         for g in (1, -1):
             boot_panel(upper, g)
@@ -4658,9 +4051,6 @@ def boots(ctx: Ctx, gold: bpy.types.Material) -> None:
             bend_drive(rig, key, n)
 
     ctx.after.append(bend)
-
-def _cr2(k: F64, ts: F64) -> F64:
-    return np.stack([_cr(np.arange(18.0), ts[:, j], k) for j in range(len(ts[0]))], -1)
 
 # ================================================================ all together
 def _net(n: str, s: Big) -> tuple[Cloth, Woven]:
@@ -4724,20 +4114,14 @@ def _underskirt(ctx: Ctx, cap: Field, inside: bpy.types.Material) -> bpy.types.M
         - 0.0030 * ss(0.965, 0.995, zt)
         + folded,
     )
-    fs: Faces = [
-        (i * nv + j, i * nv + j + 1, ((i + 1) % nu) * nv + j + 1, ((i + 1) % nu) * nv + j)
-        for i in range(nu)
-        for j in range(nv - 1)
-    ]
-    hv = np.clip((zz - zhem(ph) - SEAM) / 0.100, 0.002, 0.995).reshape(nu, nv)
-    us = np.array(
-        [
-            (x / nu * 19, hv[x % nu, q])
-            for i in range(nu)
-            for j in range(nv - 1)
-            for x, q in ((i, j), (i, j + 1), (i + 1, j + 1), (i + 1, j))
-        ]
-    )
+    ids = np.arange(nu * nv).reshape(nu, nv)
+    cells = pleating.panel_quads(ids, ring=True, by_column=True)
+    fs: Faces = list(map(tuple, cells.reshape(-1, 4).tolist()))
+    # The closing cells refer to column zero in space but advance one turn in the picture.
+    x = cells // nv
+    x[-1, :, 2:] = nu
+    hv = np.clip((zz - zhem(ph) - SEAM) / 0.100, 0.002, 0.995)
+    us = np.stack((x.ravel() / nu * 19, hv[cells.ravel()]), axis=1)
     dim, dim_shade = "#BDA29C", "#937872"
     im = tex("under", skirt_paint.tex_under)
     m = toon.toon(
@@ -4752,9 +4136,9 @@ def _underskirt(ctx: Ctx, cap: Field, inside: bpy.types.Material) -> bpy.types.M
     )
     um = rl(m, im)
     petticoat(ctx, um, vs, fs, us, ph, zz)
-    base, ns, u, v, ph, zz = ruffle(cap)
+    base, ns, u, v, ph, zz = _flounce(_LIP, cap)
     hem = (0.00045 * (1 - ss(0.030, 0.046, v)))[..., None]  # narrow turned hem
-    net = skirt_net.close(base + ns * hem, base, ns, u, v * 0.100, 0.0015, 0.0045, ring=True)
+    net = _TURN.close(base + ns * hem, base, ns, u, v * 0.100, 0.0015, 0.0045, ring=True)
     im = tex("flounce", skirt_paint.tex_flounce)
     m = toon.toon(
         name="sk_flounce",
@@ -4773,7 +4157,7 @@ def _underskirt(ctx: Ctx, cap: Field, inside: bpy.types.Material) -> bpy.types.M
         fs=net.faces,
         mats=[rl(m, im), inside],
         weights=rib_list(rib_weights(ph[at], zz[at])),
-        uv=ring_uv(net, WAVES, (8.0, 0.100)),
+        uv=net.loops(_LIP.waves, (8.0, 0.100)),
         outline=0.0024,
         line="#5A3630",
         normals="keep",
@@ -4833,7 +4217,10 @@ def build(ctx: Ctx) -> None:
         m = rl(m, img)
         forms[n], net = _net(n, sheet)
         ob[n] = _dressed(ctx, n, sheet, net, [m, inside])
-    um = _underskirt(ctx, cover(list(forms.values())), ivs)
+    layers = ((c.phi, c.z, c.d * mth(c.z) + c.e) for c in forms.values())
+    cap = envelope(layers, high=.46, low=.14, step=.003, divisions=720, samples=7,
+                   guard=4, blend=3, clear=.0066, flare=.95, free=9.)
+    um = _underskirt(ctx, cap, ivs)
     straps = bands(ctx, ms.pipe, forms["overL"], forms["overR"])
     boots(ctx, ms.gold)
     for sd, n in ((1, "L"), (-1, "R")):

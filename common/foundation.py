@@ -7,7 +7,7 @@ from .controls import Params
 
 def profile(label: str, controls: Params):
     return dict(label=label, version="M6", pose="standard", controls=controls, everyday=True,
-                portrait="volumetric", references={}, acceptance=dict(expressions=23),
+                acceptance=dict(expressions=23),
                 head=dict(center=(0., -.02, 1.56)), height=controls.height,
                 camera=dict(center=(0., 0., .91), span=1.98, portrait=(0., -.026, 1.554), detail=.358),
                 parts=("基础发型", "运动打底" if controls.outfit == "underwear" else "短袖与短裤", "赤足"))
@@ -23,13 +23,21 @@ def _layers(base, patch):
 
 def prepare(spec, recipe_layers, controls):
     """先应用共用量体，再叠加画师和衣装差量；绑定前不导入有宿主依赖的制作模块。"""
-    from . import anatomy, hand_rest, portrait_rest
-    simple = spec.get("everyday", False) or controls.outfit == "underwear"
+    from . import (anatomy, drafting, expression_menu, feature_curves, hand_rest, last_curves, lock_curves,
+                   portrait_rest, profile_curves, scalp_curves, tone_recipes)
+    # Each expander owns disjoint sections. They run before any native build modules
+    # import their values; inspecting and compiling consequently use the same recipe.
+    everyday = spec.get("everyday", False)
+    recipe_layers = dict(recipe_layers)
+    for recipe in (drafting, profile_curves, feature_curves, scalp_curves, lock_curves,
+                   tone_recipes, last_curves):
+        recipe.expand(recipe_layers, everyday=everyday)
+    simple = everyday or controls.outfit == "underwear"
     human = anatomy.standing_figure()
     base = dict(human, rig=anatomy.RIG, hands_geo=hand_rest.DATA, top_geo=anatomy.TOP_GEO)
-    if spec["portrait"] == "volumetric":
-        base.update(portrait_rest.OPTICS)
+    base.update(portrait_rest.OPTICS)
     layers = _layers(base, recipe_layers)
+    expression_menu.bind_poses(layers)
     layers["head"] = _layers(portrait_rest.sections(layers["rig"]), layers["head"])
     layers["head"]["terminal_fraction"] = .50
     if simple:
@@ -39,9 +47,15 @@ def prepare(spec, recipe_layers, controls):
         spec["acceptance"] = dict(expressions=23)
         spec["height"] = controls.height
         spec["camera"] = profile(spec["label"], controls)["camera"]
-    layers["hands"] = dict(layers["hands"], continuous_wrist=True)
     layers["basics"] = _layers(design.CLOTH_SWATCHES, layers.get("basics", {}))
-    spec.update(parameters=layers, controls=controls, foundation=simple)
+    if source := layers.get("flat"):
+        from .illustration import measure
+        spec["flat_pattern"] = measure(source, controls.height)
+        if everyday and controls.outfit == "full":
+            # Cut in neutral space: the same stature warp later moves the complete outfit.
+            scale = next(t[2] for name, _, _, t in layers["rig"]["BASE"] if name == "head")
+            layers["flat_cut"] = measure(source, scale)["dimensions_m"]
+    spec.update(parameters=layers, controls=controls, foundation=simple, height=controls.height)
 
 
 def complete(p):
@@ -58,23 +72,28 @@ def complete(p):
             p.shape(module, rest)
     p.adjust(seams, rest)
     p.layer("body", p.adjust, pelvis, tuple(p.ctx.objs))
+    if design.section("legs_v8").get("followers"):
+        p.run(legs_v8.seat_hardware, tuple(p.ctx.objs))
     p.layer("body", p.add, feet)
     p.run(cervical.fuse, p.ctx)
+    p.refine_wrists(tuple(p.ctx.objs))
     for tailor in p.tailors:
         p.run(tailor, p.ctx)
     p.layer("base", p.run, basics.build, p.ctx, "underwear")
     if spec.get("everyday") and spec["controls"].outfit == "full":
         p.layer("outer", p.run, basics.build, p.ctx, "full")
-    p.refine_wrists(tuple(p.ctx.objs))
+        sizes = design.section("flat_cut")
+        if {"waist_z", "skirt_length", "hem_width"} <= sizes.keys():
+            from .illustration import cut_skirt
+            p.layer("outer", p.run, cut_skirt, p.ctx, sizes)
 
 
 def present(p, rig, menu, pose):
     import bpy
     from . import host, toon
     from .placement import stance
-    stance(rig, thigh=(.043, -.060, -.997), shin=(0., 0., -1.),
-           upper=(.355, .055, -.933), fore=(.29, -.204, -.936), palm=(.21, -.218, -.953),
-           portrait_center=(0., .004, 1.585), portrait_scale=1.36 if pose == "standard" else 1.37)
+    stance(rig, thigh=(-.012, -.050, -.999), shin=(0., 0., -1.),
+           upper=(.355, .055, -.933), fore=(.29, -.204, -.936), palm=(.21, -.218, -.953))
     host.stage(design.current())
     toon.pixel(bpy.context.scene)
 

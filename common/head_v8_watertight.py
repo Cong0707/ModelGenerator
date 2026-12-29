@@ -160,7 +160,22 @@ def _continuous_detail(points, shape):
 
 def geometry(h):
     """Compute the final vertices before normal mixing in the authoring host."""
-    return source_head.vault(_continuous_detail(source_head.polished_points(h), h.rings.shape[:2]), h)
+    q = source_head.vault(_continuous_detail(source_head.polished_points(h), h.rings.shape[:2]), h)
+    # Extend only after the shared meridian and jaw have been sculpted: altering
+    # the latitude grid would clamp the lowest samples to the same chin station.
+    length = value("head", "jaw_extension")
+    if length:
+        from common.face_v8 import EYE_Z, MOUTH_Z
+        x, y, z = q.T
+        chin = q[-2, 2]
+        height = EYE_Z - chin
+        if not -.5*(MOUTH_Z - chin) < length < height:
+            raise ValueError("下颏伸长量超出眼口基准范围")
+        front = source_head.ss(0., q[-2, 1], y)
+        # Preserve the cheek volume while fixing the lip, orbital and neck seats.
+        x *= 1. + (np.sqrt(height/(height + length))-1.)*front*source_head.ss(EYE_Z, MOUTH_Z, z)
+        z -= length*front*source_head.ss(MOUTH_Z, chin, z)
+    return q
 
 
 if NATIVE:

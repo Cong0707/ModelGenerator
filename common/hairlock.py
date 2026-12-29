@@ -240,6 +240,49 @@ class Bag:
             if len(i):
                 g.add([int(k) for k in i], v_, "REPLACE")
 
+def scale_profile(profile: Profile, scale: float) -> Profile:
+    """Scale a constant or a curve without changing station order."""
+    if isinstance(profile, (int, float)):
+        return scale * profile
+    return [(t, scale * value) for t, value in profile]
+
+
+def arc_section(x: F64, widths: F64, curvature: F64, *heights: F64) -> tuple[tuple[F64, F64], ...]:
+    """Bend one or both faces about the same circular section. Heights follow the local normal."""
+    k = curvature[:, None]
+    angle = x[None] * widths[:, None] * k
+    sn, cs = np.sin(angle), np.cos(angle)
+    lateral, depth = sn / k, -(1 - cs) / k
+    return tuple((lateral + y * sn, depth + y * cs) for y in heights)
+
+
+@dataclass(frozen=True, slots=True)
+class Tether:
+    """Transfer a fraction of one guide chain to two supports, retaining the head and other chains."""
+
+    fraction: float
+    z: Span
+    upper: str
+    lower: str
+
+    def distribute(self, bag: Bag, chain: str, base: int, heights: F64) -> None:
+        # Apply only to retained links of the just-built lock, after sparse weighting.
+        # Iterating in bag order keeps sums stable when several locks share links.
+        transfer = np.zeros(len(heights))
+        for bone, chunks in bag.weights.items():
+            if not bone.startswith(chain + "."):
+                continue
+            ids, share = chunks[-1]
+            if ids[0] >= base:
+                transfer[ids - base] += self.fraction * share
+                chunks[-1] = ids, (1 - self.fraction) * share
+        upper = ss(*self.z, heights)
+        for bone, weight in ((self.upper, upper), (self.lower, 1.0 - upper)):
+            w = transfer * weight
+            ids = np.flatnonzero(w > 0.0)
+            if len(ids):
+                bag.weights.setdefault(bone, []).append((base + ids, w[ids]))
+
 @final
 @dataclass(frozen=True, slots=True)
 class Style:
@@ -263,6 +306,7 @@ class Style:
     melt: Span | None = None  # metres over which (root, tip) dissolve into single hairs; None: only the tips of long hair
     wob: float = 0.0  # how unevenly wide the lock is
     steady: bool = False  # hangs on its chain as evenly as the big bodies do, see Build.steady_u()
+    tether: Tether | None = None  # optional body support for a single suspended chain
 
 PLAIN: Final[Style] = Style()
 # Only the suspended rear layers use the garment clearance envelope.
@@ -421,14 +465,26 @@ class Build:
         """the points of a finished lock as they lie in its bag, to be moved in place"""
         return self.bags[e.bag].points[e.index]
 
+    def rings(self, e: Lock) -> F64:
+        """Writable parent section grid. Do not treat the terminal pole or forks as rings."""
+        n, m = e.rows()
+        return self.points(e)[:n * m].reshape(n, m, 3)
+
+    def trace(self, name: str, points: Points, facing: Facing, rigid: Span | None) -> None:
+        """Register a parent guide without re-sampling the same spline to measure it."""
+        line = dense(points)
+        length = float(np.linalg.norm(np.diff(line, axis=0), axis=1).sum())
+        self.paths[name] = Strand(line=line, length=length, facing=facing, rigid=rigid)
+
     def chain(
-        self, name: str, p: Points, nodes: int, swing: Swing, group: str, t0: float = 0.0, dens: float = 0.09
+        self, name: str, p: Points, nodes: int, swing: Swing, group: str, t0: float = 0.0, dens: float = 0.09,
+        *, guide: F64 | None = None,
     ) -> None:
         """dynamic chain along path p from fraction t0 to the tip; links get shorter inside the curls, so that a curl
         opens smoothly in the wind"""
-        ds = dense(p)
+        ds = dense(p) if guide is None else guide
         if STYLE_FIELD is not None:
-            ds = STYLE_FIELD(ds)
+            ds = STYLE_FIELD(ds.copy() if guide is not None else ds)
         d = way(ds)
         rho = 1 + dens * np.minimum(curved(ds, d, 41), 30)
         c = added((rho[1:] + rho[:-1]) / 2 * np.diff(d))
@@ -584,17 +640,9 @@ class Build:
         kk = tab(style.k)
         x, y, u, nt = SEC[sec]
         m = len(x)
-        a = x[None] * ws[:, None]
         kk = np.maximum(np.abs(kk), 1e-4) * np.where(kk < 0, -1, 1)
-        ang = a * kk[:, None]
-        lat = np.sin(ang) / kk[:, None]
-        dn = -(1 - np.cos(ang)) / kk[:, None]
-        yy = y[None] * hs[:, None]
-        vs = (
-            r[:, None]
-            + s[:, None] * (lat + yy * np.sin(ang))[..., None]
-            + ns[:, None] * (dn + yy * np.cos(ang))[..., None]
-        )[:-1].reshape(-1, 3)
+        ((lat, dn),) = arc_section(x, ws, kk, y[None] * hs[:, None])
+        vs = (r[:, None] + s[:, None] * lat[..., None] + ns[:, None] * dn[..., None])[:-1].reshape(-1, 3)
         vs = np.concatenate([vs, r[-1:]])
         nr = n - 1
         tip = nr * m
@@ -687,8 +735,8 @@ class Build:
         bs.start.append(per(np.minimum(t * ls, 0.1) if z0 > CROWN_Z and a0 < 0.01 else np.full(n, 0.1)))
         bs.hair.append(np.stack([per(rt), np.full(len(vs), self.rng.random()), per(end)], 1))
         bs.thin.append(per(1 - ss(0.0012, 0.0075, ws)))
-        dx = np.roll(lat + yy * np.sin(ang), -1, 1) - np.roll(lat + yy * np.sin(ang), 1, 1)
-        dy = np.roll(dn + yy * np.cos(ang), -1, 1) - np.roll(dn + yy * np.cos(ang), 1, 1)
+        dx = np.roll(lat, -1, 1) - np.roll(lat, 1, 1)
+        dy = np.roll(dn, -1, 1) - np.roll(dn, 1, 1)
         ph = np.arctan2(-dy, dx)
         ph = np.where(np.arange(m)[None] >= nt, np.arctan2(dy, -dx), ph)
         bs.turn.append(np.r_[np.clip(ph, -1.4, 1.4)[:-1].ravel(), 0.0])
@@ -719,6 +767,10 @@ class Build:
                     full = np.zeros(n)
                     full[ix] = ww
                     put(bn, full * cw * (1 - hw))
+        if style.tether is not None:
+            if not isinstance(chains, str):
+                raise ValueError("Body support needs one guide chain")
+            style.tether.distribute(bs, chains, base, r[ring, 2])
         bs.points.append(vs)
         bs.size += len(vs)
         return Lock(

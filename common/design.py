@@ -9,8 +9,8 @@ def bind(settings: dict) -> None:
     global _design
     if _design is not None and _design is not settings:
         raise RuntimeError("每次冷建只能绑定一套制作参数；请为下一套配方使用新进程")
-    if settings.get("portrait") not in ("volumetric", "painted"):
-        raise ValueError("需要声明三维或贴绘面部工艺")
+    if "portrait" in settings:
+        raise ValueError("角色只声明量体和妆容，不选择脸部实现")
     _design = settings
 
 
@@ -35,10 +35,6 @@ def value(domain: str, key: str, default=_unbound):
     if default is not _unbound:
         return default
     raise KeyError(f"制作参数缺失：{domain}.{key}")
-
-
-def volumetric() -> bool:
-    return current()["portrait"]=="volumetric"
 
 
 def swatch(r, g, b):

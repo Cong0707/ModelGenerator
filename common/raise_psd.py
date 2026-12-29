@@ -25,17 +25,19 @@ if NATIVE:
 
 type Way = Literal["LOC_X", "LOC_Y", "LOC_Z", "ROT_Y"]
 
-_CALIBRATION = section("raise_psd")
-_ENABLED: Final[bool] = _CALIBRATION.get("enabled", False)
-_FOLDER = PROJECT / _CALIBRATION["folder"]
+_ENABLED: Final[bool] = section("raise_psd").get("enabled", False)
+_FOLDER = PROJECT / "common" / "data" / "pose"
 HERE: Final[str] = _FOLDER.as_posix()
-FILE: Final[str] = (_FOLDER / _CALIBRATION["file"]).as_posix()
-REST: Final[str] = (_FOLDER / _CALIBRATION["rest"]).as_posix()
+FILE: Final[str] = (_FOLDER / "raise_psd.npz").as_posix()
+REST: Final[str] = (_FOLDER / "raise_psd_rest.npz").as_posix()
 # Expressions and channel names are tied to the order of the fitted coefficient blocks.
-TERMS: Final[tuple[str, ...]] = _CALIBRATION.get("TERMS", ())
-VARS: Final[tuple[str, ...]] = _CALIBRATION.get("VARS", ())
-TURN: Final[str] = _CALIBRATION.get("TURN", "")
-WAYS: Final[tuple[tuple[str, Way, str], ...]] = _CALIBRATION.get("WAYS", ())
+TERMS: Final = ("", "*8*f", "*64*f*f", "*25*(j-.035)", "*cos(t)", "*sin(t)", "*8*x")
+VARS: Final = ("h", "hf", "hf", "hj", "ht", "ht", "hx")
+TURN: Final = "smoothstep(1.2,1.95,abs(t))*(1-smoothstep(.17,.26,h))"
+WAYS: Final[tuple[tuple[str, Way, str], ...]] = (
+    ("h", "LOC_Y", "x_el."), ("f", "LOC_Z", "x_el."), ("x", "LOC_X", "x_el."),
+    ("j", "LOC_Y", "x_sh."), ("t", "ROT_Y", "upperarm."),
+)
 
 
 def expression(nodes: F64, k: int, d: int) -> str:

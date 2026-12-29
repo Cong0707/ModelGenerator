@@ -8,8 +8,9 @@ if NATIVE:
     from math import pi
     from typing import Final, final
 
-    from common import toon
-    from common.rig import Ctx, Faces, Weights, frames
+    from common import toon, upper_surface as surface
+    from common.upper_surface import unit as _unit
+    from common.rig import Ctx, Faces, Weights, frames, sweep
     from common.design import section
     from common.bl import mesh, read, tree
     from common.kinds import F64, Ints
@@ -34,12 +35,69 @@ if NATIVE:
         return np.stack(np.broadcast_arrays(x, y, z), axis=-1)
 
 
-    def _unit(v: F64) -> F64:
-        return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1.e-12)
+    class Fittings:
+        """收集同一安装位的裁片。表面变换先于建网，不按名称找回或改写场景对象。"""
+        def __init__(self):
+            self._cuts = []
+
+        def mesh(self, name, v, fs, mats, weights, uv=None, **style):
+            # 以静息笼精度量净距；模型中的面次序、UV、材质和骨权仍逐件交给原始出网口。
+            positions = np.asarray(v, np.float32).astype(float)
+            self._cuts.append((positions, dict(name=name, fs=fs, mats=mats, weights=weights, uv=uv, **style)))
+
+        def place(self, ctx: Ctx, shape: Callable[[F64], None]) -> None:
+            points = np.concatenate([p for p, _ in self._cuts])
+            shape(points)
+            if not np.isfinite(points).all():
+                raise ValueError("贴合后存在无效的饰件坐标")
+            offset = 0
+            for original, params in self._cuts:
+                end = offset + len(original)
+                ctx.mesh(v=points[offset:end], **params)
+                offset = end
+            self._cuts.clear()
+
+        def seat(self, ctx: Ctx, axis: F64, surface: Callable, gap: float) -> None:
+            """同一组只平移一次，链环互锁、宝石和镶座之间的距离不变。"""
+            def align(points):
+                z = points[:, 2]
+                limit = surface(z.min(), z.max())
+                if not np.isfinite(limit):
+                    raise ValueError("装饰件的安装区没有支撑面")
+                points += axis * (limit + gap - (points @ axis).min())
+            self.place(ctx, align)
 
 
-    def _blend(p: F64, side: str) -> Weights:
-        shin = _ss(*_DRAFT["blend"], p[:, 2])
+    def ring(ctx, name, centre, axes, radii, wire, bind, mats, *, count, sides, line, ink,
+             contour=None, facets=None):
+        """金属圈、扣与链环按环向和线径展开；多材质按截面朝向分配。"""
+        verts, faces, ij, phase = surface.rolled_loop(centre, *axes, radii, (wire, wire), count, sides,
+                                                    contour=contour)
+        along, around = ij
+        uv = np.stack((along / (len(verts) // sides), around / sides), axis=-1).reshape(-1, 2)
+        ids = np.zeros(len(faces), int)
+        if facets is not None:
+            facing = np.sin(phase[around[:, :2] % sides].mean(axis=1))
+            ids = np.where(facing > facets[0], 1, np.where(facing < facets[1], 2, 0))
+        ctx.mesh(name, verts, faces, list(mats), bind, uv=uv, mat_idx=ids, outline=ink, fine=0,
+                 crease=0., smooth=True, normals="auto", line=line)
+
+
+    def cushion(ctx, name, centre, up, axis, radii, mat, bind, *, nv, nu, ink, line, cutoff):
+        """沿安装轴扫掠有截平两端的软垫或铆头。"""
+        rx, ry, rz = radii
+        s = np.cos(np.linspace(cutoff, pi - cutoff, nv))
+        path = centre + _unit(np.asarray(axis, float))*(rz*s[:, None])
+        size = np.sqrt(np.maximum(0., 1. - s*s))
+        t = np.linspace(0., _TAU, nu, endpoint=False)
+        section = list(zip(np.cos(t), np.sin(t)))
+        v, fs, uv, _ = sweep(path, section, rx*size, ry*size, up=tuple(_unit(np.asarray(up, float))), cap=True)
+        ctx.mesh(name, v, fs, mat, bind, uv=uv, outline=ink, fine=1, crease=0., smooth=True, normals="auto", line=line)
+
+
+    def _blend(heights: F64, side: str) -> Weights:
+        """骨权取未起褶的纸样高度，不能改读堆叠或回折以后的外露面。"""
+        shin = _ss(*_DRAFT["blend"], heights.ravel())
         return [(bone+"."+side, np.flatnonzero(w), w[w > 0.]) for bone, w in (("shin", shin), ("foot", 1.-shin))
                 if np.any(w > 0.)]
 
@@ -147,25 +205,18 @@ if NATIVE:
     type RowInt = Sequence[int] | Ints | F64
 
 
-    def _band(ctx: Ctx, name: str, rows: F64, mats: Sequence[bpy.types.Material], dye: RowInt,
+    def _band(ctx: Ctx | Fittings, name: str, rows: F64, mats: Sequence[bpy.types.Material], dye: RowInt,
               bind: str | Weights, *, us: F64 | None = None, vs: F64 | None = None, wrap: bool = True,
               floor: bool = False, pad_uv_fn: Callable[[F64], F64] | None = None, pad_mat: int = 0,
               ink: float = .0012, fine: int = 1, line: str = "line", normals: str = "keep",
               crease: float = 0., smooth: bool = True, sharp: float | None = None, uv_vertex: F64 | None = None,
-              pad_fan: F64 | None = None) -> None:
+              pad_fan: F64 | None = None) -> bpy.types.Object | None:
         """Loft an open grid of rings; columns wrap around the limb unless wrap=False."""
         rows = np.asarray(rows, float)
         height, cols = int(rows.shape[0]), int(rows.shape[1])
         fc = cols if wrap else cols - 1
-        idx = np.arange(height*cols, dtype=int).reshape(height, cols)
-        if wrap:
-            nxt = np.roll(idx, -1, axis=1)
-        else:
-            nxt = np.concatenate((idx[:, 1:], idx[:, -1:]), axis=1)
-        fs = np.stack((idx[:-1], nxt[:-1], nxt[1:], idx[1:]), axis=-1).reshape(height - 1, cols, 4)
-        if not wrap:
-            fs = fs[:, :cols - 1, :]
-        faces: Faces = [tuple(int(x) for x in row) for row in fs.reshape(-1, 4).tolist()]
+        lattice = surface.quads(height, cols, wrap=wrap)
+        faces = surface.corners(lattice, height, cols)
         d = np.asarray(dye, dtype=int)
         if d.ndim == 1:
             if len(d) == height - 1:
@@ -182,20 +233,7 @@ if NATIVE:
                 us = np.linspace(0., 1., cols + 1) if wrap else np.linspace(0., 1., cols)
             if vs is None:
                 vs = np.linspace(0., 1., height)
-            us = np.asarray(us, float)
-            vs = np.asarray(vs, float)
-            u0, u1 = us[:-1], us[1:]
-            v0, v1 = vs[:-1], vs[1:]
-            uv = np.empty((height - 1, fc, 4, 2))
-            uv[:, :, 0, 0] = u0[None, :]
-            uv[:, :, 0, 1] = v0[:, None]
-            uv[:, :, 1, 0] = u1[None, :]
-            uv[:, :, 1, 1] = v0[:, None]
-            uv[:, :, 2, 0] = u1[None, :]
-            uv[:, :, 2, 1] = v1[:, None]
-            uv[:, :, 3, 0] = u0[None, :]
-            uv[:, :, 3, 1] = v1[:, None]
-            corners = uv.reshape(-1, 2)
+            corners = surface.uv_grid(lattice, us, vs)
         else:
             corners = np.asarray(uv_vertex, float)
         verts = rows.reshape(-1, 3)
@@ -223,19 +261,18 @@ if NATIVE:
                 corners = np.vstack((corners, np.zeros((sum(len(fc_) for fc_ in pad), 2))))
             else:
                 corners = np.vstack((corners, np.vstack([pad_uv_fn(rows[0, list(fc_)]) for fc_ in pad])))
-        _ = ctx.mesh(name=name, v=verts, fs=faces, mats=list(mats), weights=bind, uv=corners,
-                     mat_idx=mat_ids, fine=fine, crease=crease, normals=normals, outline=ink, line=line,
-                     smooth=smooth, sharp=sharp)
+        return ctx.mesh(name=name, v=verts, fs=faces, mats=list(mats), weights=bind, uv=corners,
+                        mat_idx=mat_ids, fine=fine, crease=crease, normals=normals, outline=ink, line=line,
+                        smooth=smooth, sharp=sharp)
 
 
-    def _pipe(ctx: Ctx, name: str, path: F64, radius: float, mats: Sequence[bpy.types.Material], bind: str,
+    def _pipe(ctx: Ctx | Fittings, name: str, path: F64, radius: float, mats: Sequence[bpy.types.Material], bind: str,
               *, closed: bool = False, sides: int = 8, up: tuple[float, float, float] = (0., 0., 1.),
               ink: float = .00035, fine: int = 0, line: str = "line") -> None:
         """Round cord along an arbitrary polyline."""
         ps = np.asarray(path, float)
         _ts, bn, nn = frames(ps, up=up)
-        phi = np.arange(sides, dtype=float)*(_TAU/sides)
-        rings = ps[:, None] + radius*(nn[:, None]*np.cos(phi)[None, :, None] + bn[:, None]*np.sin(phi)[None, :, None])
+        rings = surface.cord(ps, nn, bn, radius, 1., sides)
         if closed:
             rings = np.vstack((rings, rings[:1]))
         n = len(rings)
@@ -244,12 +281,10 @@ if NATIVE:
               normals="auto", crease=0., smooth=True, line=line)
 
 
-    def _stitches(ctx: Ctx, name: str, centres: F64, tangents: F64, normals: F64, length: float, radius: float,
+    def _stitches(ctx: Ctx | Fittings, name: str, centres: F64, tangents: F64, normals: F64, length: float, radius: float,
                   mat: bpy.types.Material, bind: str) -> None:
         """Raised topstitch dashes. Every dash is its own closed island."""
         c, t, n = (np.asarray(v, float) for v in (centres, tangents, normals))
-        if not len(c):
-            return
         t = _unit(t)
         n = _unit(n - t*np.sum(n*t, axis=1, keepdims=True))
         b = np.cross(n, t)
@@ -316,14 +351,14 @@ if NATIVE:
               *, py: float = .92, px: float = .88) -> F64:
         """A rounded toe box, waisted arch and narrow heel around one foot centre."""
         s, c = np.sin(a), np.cos(a)
-        reach = np.sign(c)*np.abs(c)**py
+        reach = surface.signed(c, py)
         y = .5*(front + back) + .5*(front - back)*reach
         axis, shift, heel_y, toe_y = _DRAFT["axis"]
         centre = sd*(axis + shift*_ss(heel_y, toe_y, y))
         width = heel + (toe - heel)*_ss(-.44, .30, reach)
         arch = np.exp(-((reach + .29)/.26)**2)
         width = width - waist*arch*(1. - .32*sd*s)
-        return _xyz(centre + width*np.sign(s)*np.abs(s)**px, y, z)
+        return _xyz(centre + width*surface.signed(s, px), y, z)
 
 
     def _edge(a: F64) -> F64:
@@ -336,7 +371,7 @@ if NATIVE:
         return np.full_like(a, _DRAFT["sole_lift"])
 
 
-    def _platform(ctx: Ctx, m: Palette, a: F64, side: str, sd: float) -> tuple[F64, F64, F64]:
+    def _platform(ctx: Ctx, m: Palette, a: F64, side: str, sd: float) -> F64:
         cols = len(a)
         edge, floor = _edge(a), _floor(a)
         base = _last(a, sd, edge, *_DRAFT["upper_rings"][0][2:])
@@ -359,7 +394,7 @@ if NATIVE:
               np.array([0, 0, 1, 1, 1, 1, 1, 2, 2], int), "foot." + side, us=np.linspace(0., 1., cols + 1),
               vs=ts, floor=True, pad_uv_fn=pad_uv, pad_mat=0, ink=.0015, fine=1, line=_LINES["sole"],
               pad_fan=(centre[0], centre[1], _DRAFT["sole_lift"]))
-        return base, edge, floor
+        return rows[-1]
 
 
     def _radial_hits(src: F64, origin: F64, dst: F64, dst_z: F64) -> tuple[F64, F64]:
@@ -394,7 +429,7 @@ if NATIVE:
         return hit, z
 
 
-    def _upper(ctx: Ctx, m: Palette, skin: _Skin, a: F64, side: str, sd: float) -> tuple[F64, F64, F64]:
+    def _upper(ctx: Ctx, m: Palette, skin: _Skin, a: F64, side: str, sd: float) -> F64:
         c = np.cos(a)
         high = _ss(.86, -.40, c)
         edge = _edge(a)
@@ -432,33 +467,7 @@ if NATIVE:
         uv = np.stack((u, v), axis=-1).reshape(-1, 2)
         _band(ctx, _NAMES["vamp"] + side, up, [m.upper], np.zeros((len(up) - 1, 1), int), "foot." + side,
               uv_vertex=uv, ink=.0014, fine=1, normals="keep", line=_LINES["vamp"])
-        return up, edge, zc
-
-
-    def _grid_at(rows: F64, r: F64, c: F64) -> F64:
-        height, cols = rows.shape[:2]
-        r = np.clip(np.asarray(r, float), 0., height - 1.)
-        c = np.asarray(c, float)
-        r0 = np.clip(np.floor(r).astype(int), 0, height - 2)
-        fr = (r - r0)[..., None]
-        c_floor = np.floor(c).astype(int)
-        fc = (c - c_floor)[..., None]
-        c0 = np.mod(c_floor, cols)
-        c1 = np.mod(c_floor + 1, cols)
-        p0 = rows[r0, c0]*(1. - fc) + rows[r0, c1]*fc
-        p1 = rows[r0 + 1, c0]*(1. - fc) + rows[r0 + 1, c1]*fc
-        return p0*(1. - fr) + p1*fr
-
-
-    def _grid_normal(rows: F64, r: F64, c: F64) -> F64:
-        height = rows.shape[0]
-        pc1, pc0 = _grid_at(rows, r, c + .35), _grid_at(rows, r, c - .35)
-        r1, r0 = np.minimum(r + .22, height - 1.001), np.maximum(r - .22, 0.)
-        return _unit(np.cross(pc1 - pc0, _grid_at(rows, r1, c) - _grid_at(rows, r0, c)))
-
-
-    def _columns_of_angles(angles: F64, cols: int) -> F64:
-        return (np.asarray(angles, float) + pi)/_TAU*cols
+        return up
 
 
     def _dashes(path: F64, pitch: float, *, skip: float = .004) -> tuple[F64, F64]:
@@ -481,29 +490,27 @@ if NATIVE:
         return np.asarray(centres), np.asarray(tang)
 
 
-    def _upper_details(ctx: Ctx, m: Palette, upper: F64, side: str) -> None:
-        cols = upper.shape[1]
-        arc = np.linspace(-1.56, 1.56, 98)
-        cc = _columns_of_angles(arc, cols)
-        p = _grid_at(upper, 5.0, cc)
-        n = _grid_normal(upper, 5.0, cc)
+    def stitching(ctx, name, path, normals, mat, bind, *, pitch, skip, length, radius, lift=0.):
+        """按实长落针，取相邻采样的表面方向；先沿面布线或落针后起绣均可。"""
+        points, tangents = _dashes(path, pitch, skip=skip)
+        if not len(points):
+            return
+        nearest = [int(np.argmin(np.sum((path - p)**2, axis=1))) for p in points]
+        ns = normals[nearest]
+        _stitches(ctx, name, points + ns*lift, tangents, ns, length, radius, mat, bind)
+
+
+    def _upper_details(ctx: Ctx, m: Palette, draft: Shoe) -> None:
+        skin, side = draft.surface, draft.side
+        cc = draft.columns(np.linspace(-1.56, 1.56, 98))
+        p, n = skin.frame(5., cc)
         lift, radius = _DRAFT["toe_pipe"]
         _pipe(ctx, _NAMES["pipe"] + side, p + n*lift, radius, [m.piping], "foot." + side,
               ink=.00034, line=_LINES["pipe"])
-        r_st = 6.45
-        c_st = np.linspace(-1.42, 1.42, 260)
-        cs = _columns_of_angles(c_st, cols)
-        pp = _grid_at(upper, r_st, cs)
-        nn = _grid_normal(upper, r_st, cs)
+        pp, nn = skin.frame(6.45, draft.columns(np.linspace(-1.42, 1.42, 260)))
         pitch, length, thread, relief = _DRAFT["toe_thread"]
-        c0 = pp + nn*(thread + relief)
-        centres, tang = _dashes(c0, pitch, skip=.003)
-        # nearest normal for each dash centre
-        nor = np.empty_like(centres)
-        for k, cpt in enumerate(centres):
-            nor[k] = nn[int(np.argmin(np.sum((c0 - cpt)**2, axis=1)))]
-        _stitches(ctx, _NAMES["thread"] + side, centres, tang, nor, length, thread,
-                  m.stitch, "foot." + side)
+        stitching(ctx, _NAMES["thread"] + side, pp + nn*(thread + relief), nn, m.stitch, "foot." + side,
+                  pitch=pitch, skip=.003, length=length, radius=thread)
 
 
     def _stocking(ctx: Ctx, skin: _Skin, a: F64, side: str, spec: dict) -> None:
@@ -531,7 +538,7 @@ if NATIVE:
         dye[len(levels)-1:] = 1
         dye[len(levels)+1:len(levels)+3] = 0
         materials = [toon.toon(**spec[k], tones=toon.CLOTH) for k in ("body", "border")]
-        _band(ctx, _NAMES["sock"] + side, grid, materials, dye, _blend(grid.reshape(-1, 3), side),
+        _band(ctx, _NAMES["sock"] + side, grid, materials, dye, _blend(grid[..., 2], side),
               ink=.00085, line=_LINES["sock"], fine=1)
 
 
@@ -543,8 +550,11 @@ if NATIVE:
         skin: _Skin
         angles: F64
         upper: F64
-        base: F64
-        edge: F64
+        lip: F64
+        surface: surface.Surface
+
+        def columns(self, angles):
+            return (np.asarray(angles, float) + pi)/_TAU * len(self.angles)
 
 
     def build(ctx: Ctx, *, materials: Palette | None = None,
@@ -554,10 +564,13 @@ if NATIVE:
         a = np.linspace(-pi, pi, _COLS, endpoint=False)
         for side, sd in (("L", 1.), ("R", -1.)):
             skin = _sections(ctx, side)
-            base, edge, _floor_a = _platform(ctx, m, a, side, sd)
-            upper, _edge_a, _zc = _upper(ctx, m, skin, a, side, sd)
-            _upper_details(ctx, m, upper, side)
+            lip = _platform(ctx, m, a, side, sd)
+            upper = _upper(ctx, m, skin, a, side, sd)
+            sheet = surface.Surface(lambda r, c, grid=upper: surface.grid_sample(grid, r, c, wrap=True),
+                                    len(upper) - 1.001, (.22, .35), reverse=True)
+            draft = Shoe(side, sd, skin, a, upper, lip, sheet)
+            _upper_details(ctx, m, draft)
             if sock := _DRAFT.get("sock"):
                 _stocking(ctx, skin, a, side, sock)
             if decorate is not None:
-                decorate(Shoe(side, sd, skin, a, upper, base, edge))
+                decorate(draft)

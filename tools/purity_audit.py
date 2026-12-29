@@ -223,10 +223,21 @@ INVENTORY = {"source": "实际项目源码与配置", "build": "根构建产物"
              "documents": "说明及非源码数据", "metadata": "版本元数据"}
 
 
+# Legacy arm corrections are inputs rather than generated character data.
+POSE_DATA = {
+    "common/data/pose/raise_psd.npz":
+        (4000739, "1f6fc3754c2aa41df15b6775eb444f5c24f24c0badc83424dff5ed2fa84c7860"),
+    "common/data/pose/raise_psd_rest.npz":
+        (294915, "92d81a9ff890ab7036a88be6a09f1a76481f57e637604c400ad7f710dab34a8d"),
+}
+
+
 def check_path(rel, is_dir, issue):
     path, parts = rel.as_posix(), tuple(map(normalized, rel.parts))
     leaf = parts[-1]
     if is_dir:
+        if (len(parts) == 1 and leaf == "data") or leaf == "references":
+            issue("read", path, 0, "已删除的根数据或角色图包目录不应重现")
         if leaf in CHECK_DIRS:
             issue("test", path, 0)
         if leaf == "studio":
@@ -253,8 +264,9 @@ def check_path(rel, is_dir, issue):
 
 
 def inventory(root, issue):
-    """Only classify build outputs. Never open dependencies, assets, metadata or redirects."""
+    """Never follow redirects or open dependencies. Authenticate the two fixed pose inputs as bytes."""
     files = []
+    verified = set()
     groups = {key: {"files": 0, "bytes": 0, "types": Counter()} for key in INVENTORY}
 
     def walk(folder):
@@ -285,6 +297,17 @@ def inventory(root, issue):
                 issue("read", name, 0)
                 continue
             ext = path.suffix.lower()
+            if name in POSE_DATA:
+                size, digest = POSE_DATA[name]
+                try:
+                    if info.st_size == size and sha256(path.read_bytes()).hexdigest() == digest:
+                        verified.add(name)
+                    else:
+                        issue("read", name, 0, "抬臂校正数据内容或大小已变更")
+                except OSError:
+                    issue("read", name, 0, "未能校验抬臂校正数据")
+            elif rel.parts[:2] == ("common", "data"):
+                issue("read", name, 0, "出现未登记的公共数据文件")
             if rel.parts[0] == ".git":
                 key = "metadata"
             elif ext == ".whl":
@@ -295,8 +318,8 @@ def inventory(root, issue):
                 key = "cache"
             elif ext in ASSETS:
                 key = "asset"
-                if rel.parts[0] == "common":
-                    issue("read", name, 0, "公共源码目录中含二进制资源，请核对归属")
+                if rel.parts[0] == "common" and name not in verified:
+                    issue("read", name, 0, "公共源码目录中含未认证的二进制资源")
             elif (ext in PYTHON or (ext == ".json" and rel.parts[0] != "docs")
                   or (not ext and info.st_mode & 0o111)):
                 key = "source"
@@ -308,7 +331,9 @@ def inventory(root, issue):
             groups[key]["types"][ext or "(无后缀)"] += 1
 
     walk(root)
-    return files, groups
+    for name in sorted(POSE_DATA.keys() - verified):
+        issue("missing", name, 0, "缺少经核准的抬臂校正数据")
+    return files, groups, sorted(verified)
 
 
 def grayscale(text):
@@ -435,7 +460,7 @@ class Audit:
         self.trees = {}
         self.symbols = {}
         self.modules = set()
-        self.files, self.groups = inventory(root, self.issue)
+        self.files, self.groups, self.pose_inputs = inventory(root, self.issue)
         scripts = [f for f in self.files if Path(f).suffix.lower() in PYTHON]
         self.characters = {f.split("/")[0] for f in scripts if "/" in f and f.split("/")[0] not in CONTROL}
         self.tables = {}
@@ -806,13 +831,15 @@ class Audit:
                    "package_edges": sum(e["dispatch"] and not e["target"].endswith(".character") for e in self.edges)}
         roles = sorted(self.characters)
         return {"summary": summary, "inventory": self.groups, "characters": roles,
+                "pose_inputs": [{"path": p, "bytes": POSE_DATA[p][0], "sha256": POSE_DATA[p][1],
+                                 "verified": p in self.pose_inputs} for p in POSE_DATA],
                 "assembly": self.assembly, "parameter_bindings": self.tables, "overlaps": self.overlaps,
                 "observations": [dict(file=f, detail=msg, lines=sorted(lines))
                                  for (f, msg), lines in sorted(self.observations.items())],
                 "native_guard_verified": self.native,
                 "nodes": list(self.nodes.values()), "edges": self.edges, "findings": rows,
                 "limits": ["查源不加载项目或依赖，不执行装配，不能据此判断造型、变形、视觉质量或实际运行路径。",
-                           "只分析项目内源码；根 .build 下全部是产物或依赖。文档、压缩包和二进制不参与源码判读。",
+                           "只分析项目内源码；根 .build 下全部是产物或依赖。二进制不参与源码判读；另核查抬臂输入的具体路径、长度和 SHA-256。",
                            "位置为项目相对文件及 1 起算行号；0 为路径级、缺失文件或未知位置。",
                            "量体和配色提示来自字段、字面量及参数表向量；中性数学常量可能重合，须对照上下文。",
                            "AST 比对忽略局部命名、注解与文档字符串；区分仅常量不同的候选，不能识别所有语义等价改写。",
@@ -1293,6 +1320,10 @@ def workorder(doc, mode="all"):
     for char, items in sorted(doc["parameter_bindings"].items()):
         lines.append(f"- `{char}/character.py` → " + ", ".join(
             f"`{t['section']}`（L{t['line'] or '?'} → {t['binding'] or '?'}）" for t in items))
+    lines.extend(["", "## 固定抬臂校正输入", "", "按相对路径、字节数和 SHA-256 核对，未解包或执行。", ""])
+    for item in doc["pose_inputs"]:
+        status = "一致" if item["verified"] else "未通过"
+        lines.append(f"- {status}：`{item['path']}`  |  期望 {item['bytes']} 字节  |  `{item['sha256']}`")
     lines.extend(["", "## 清单边界（报告生成前）", ""])
     for key, label in INVENTORY.items():
         item = doc["inventory"][key]

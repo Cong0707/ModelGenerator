@@ -4,13 +4,14 @@
 
 ## 直接改形
 
-日常修改只需打开 [example 的 BODY](example/character.py#L5-L20)。[Params](common/controls.py) 是所有人物唯一的高层输入，命令行覆盖同名字段（下划线写成连字符）。参数在**生成时**应用，保存的是可编辑网格、骨权和形态键，不是需要运行脚本的滑块。
+日常修改只需打开 [example 的 BODY](example/character.py)。[Params](common/controls.py) 是所有角色共用的高层量体输入，命令行覆盖同名字段（下划线写成连字符）。参数在**生成时**应用，保存的是可编辑网格、骨权和形态键，不是需要运行脚本的滑块。
 
 ```powershell
 # 首次准备见下方“制作环境”和“直接制作与看图”。以下命令按需要单独运行。
 python main.py build example --bald-head
 python main.py build example --matrix styles
 python main.py build example --matrix
+python main.py build example --matrix fit
 python main.py build example --inside
 python main.py build example --preset tall --neck-length 0.55 --eye-aspect 0.9 --no-hair --undress
 python main.py build gemini --inside
@@ -19,7 +20,7 @@ python main.py build claude --inside
 
 ### 四层控制
 
-`height` 表示站高，范围 1.48–1.82 米，默认 1.70。`head_ratio` 0.85–1.18，`eye_size` 0.78–1.22，`eye_aspect` 0.75–1.25，`eye_spacing` 0.82–1.18；这四项是以 1 为准的倍率。下面其余连续量均为 −1 至 +1，默认 0。
+`height` 表示站高，范围 1.48–1.82 米，无差量时为 1.70。`head_units`（5.5–9.2）定义设计稿中性头身数，`head_pivot`（0–1.5）沿头骨指定缩放支点；连同站高和姿势，渲染成品的实际头身数另计。`head_ratio` 0.85–1.18，`eye_size` 0.78–1.22，`eye_aspect` 0.75–1.25，`eye_spacing` 0.82–1.18；这四项是以 1 为准的倍率。下面其余连续量均为 −1 至 +1，默认 0。
 
 |层次|参数和方向|
 |---|---|
@@ -50,7 +51,9 @@ python main.py build gemini --expressions
 python main.py build claude --expressions
 ```
 
-在项目根目录逐条运行。首次制作会生成掌纹、图集、织物和材质，耗时明显高于复用同一配方画稿。一次只做一个角色，避免多个相机进程争抢显存。默认拍正、侧、背、前斜、脸部正面与侧面；可省略 `--expressions`。
+在项目根目录逐条运行。首次制作会生成掌纹、图集、织物和材质，耗时明显高于复用同一配方画稿。一次只做一个角色，避免多个相机进程争抢显存。默认拍正、侧、背、前斜、脸部正面、侧面与前斜面；可省略 `--expressions`。
+
+`--matrix fit` 自动生成[双侧股骨切片与全身板](.build/example/debug_matrix/anatomy_m9_closeup.png)，实拍无发运动装人台、四轴端点、屈髋 30°/60°、外展 16°/32°/45° 和肩肘膝踝；`--matrix seams` 只复拍接缝与动作。`--inside` 还会为默认成品生成 `.build/_selftest/m8/<角色>_thigh_closeup.png`，四排依次为常服、隐藏外装、独立短裤、独立裤片底视与两种斜底视。后两排先排除其它全部几何；独立裤口测量见 `garment_views/photographs.json` 的 `cuffs`。详见[近景审图与重拍说明](docs/PRODUCTION.md)。
 
 `--inside` 的两排三视在 `.build/_selftest/m6/<角色>_inside.png`。也可以自己打开成品，仅关闭大纲视图里的「02 · 外装与鞋饰」，身体、发型和运动打底保持原位。原生镜头与相机记录在对应工程旁的 `inside/`。
 
@@ -60,6 +63,7 @@ python main.py build claude --expressions
 - `turnaround.png`、`portrait.png`：全身和脸部拼板；原片在 `renders/`。`expressions.png` 是开启表情拍摄后生成的原生菜单镜头。
 - `--reference` 后可显式传入一份授权只读参照的路径。摄影在内存中统一相机，不向参照保存，原件画面在 `reference/`，拼板上排为参照、下排为独立制作。制作本身不使用这份文件。
 - `assembly.json`、`native_calls.json`：实际制作步骤和按执行顺序记录的 Python 函数、源码位置与指纹，用来找改图时该看哪处代码。它们不是角色配置，也不能替代人工观感。
+- `body_evidence.json`：以当前成装量双腿四站、耳壁与画布、五官实体和形态键；支承面的整件相交对与故意嵌接的面分开列出。
 
 ## 公开源码与本地产物
 
@@ -85,13 +89,15 @@ foreach ($name in @("example", "gemini", "claude")) {
 
 [部位、实际配方与实拍图的逐项索引](docs/PRODUCTION.md)
 
-`python main.py new 名字` 按示例创建独立的 Python 角色包：复制入口及 `parts/` 里的 Python 部件，创建空的 `references/`，不带缓存或私人参考图。示例的[层发导轨与造型设置](example/character.py#L502)随配方复制，[通用造发器](common/layered_hair.py)只保留一份。支持中文标识符且不覆盖同名目录。实际制作前为其准备上面的宿主依赖。改动角色源码后重跑 `python main.py build 名字`，直接查看正侧背和面部。`list`、`inspect` 与 `build --dry-run` 只阅读制作配方，不生成替代模型。
+`python main.py new 名字` 按示例创建独立的 Python 角色包：复制入口及 `parts/` 里的 Python 部件，不带缓存或私人参考图。示例的[层发导轨与造型设置](example/character.py)随配方复制，[通用造发器](common/layered_hair.py)只保留一份。支持中文标识符且不覆盖同名目录。实际制作前为其准备上面的宿主依赖。改动角色源码后重跑 `python main.py build 名字`，直接查看正侧背和面部。`list`、`inspect` 与 `build --dry-run` 只阅读制作配方，不生成替代模型。
 
-- 每个角色的 `character.py` 集中保存全部角色参数。先改顶部 `BODY = Params(...)`；要细调则从 `parameters()` 的显式映射查找同文件下方的 `ART_*` 分区常量。`design()` 声明相机和素材，`model()` 决定部件顺序；`parts/` 只写独有造型。
-- 参数索引：[基础人台](example/character.py#L26) · [星光](gemini/character.py#L21) · [花穗](claude/character.py#L19)。修改表值时保留单位和有序键，特别是表情与画布的对应关系。
-- [头壳](common/head.py)、[画师](common/facedraw.py)、[立体眼口](common/face_v8.py)、[睫毛](common/lashes.py)、[表情](common/expressions.py)、[手](common/hands.py)、[躯干](common/body.py)、[腿型](common/legs_v8.py)、[脚掌与足弓](common/feet.py)、[鞋楦](common/shoelast_v8.py)、[骨架与动态链](common/rig.py)、[皮肤校正](common/raise_psd.py)、[发束](common/hairlock.py)、[发片](common/hairsheet.py)、[发色器](common/hairlook.py)、[头皮拼接](common/hairskin.py)、[材质](common/toon.py)、[刺绣](common/stitch.py) 均在公共层。
-- 两种头部工艺共享头部、画师和表情入口。示例和星光角色使用真实分层眼、角膜、睫束、口袋、牙舌与表情键；花穗保留其原有贴绘表情和实体睫毛。花穗靴和星光短鞋从各自鞋腔标定取姿态，均套在同一套带跖弓、趾甲和骨权的脚掌上。
+- 每个角色的 `character.py` 保存自身的美术差量。共用骨架、运动菜单、布料和五官配方由[装配前展开](common/foundation.py)统一生成。先改顶部 `BODY = Params(...)`；要细调则从 `parameters()` 的显式映射查找同文件下方的 `ART_*` 分区常量。`design()` 声明相机和装配规格，`model()` 决定部件顺序；`parts/` 只写独有造型。
+- 参数索引：[基础人台](example/character.py) · [星光](gemini/character.py) · [花穗](claude/character.py)。按单位修改，不要给有序菜单和画布重排键。[曲线编辑及后续可选工作](docs/M9_RECIPES.md)列出了实际字段、算法与工具边界。
+- [头壳](common/head.py)、[画师](common/facedraw.py)、[立体眼口](common/face_v8.py)、[睑缘与睫束](common/profile_curves.py)、[表情](common/expressions.py)、[手](common/hands.py)、[躯干](common/body.py)、[腿型](common/legs_v8.py)、[脚掌与足弓](common/feet.py)、[鞋楦](common/shoelast_v8.py)、[骨架与动态链](common/rig.py)、[皮肤校正](common/raise_psd.py)、[发束](common/hairlock.py)、[发片](common/hairsheet.py)、[发色器](common/hairlook.py)、[头皮拼接](common/hairskin.py)、[材质](common/toon.py)、[刺绣](common/stitch.py) 均在公共层。
+- 三份配方共用一个闭壳、眼球、角膜、睫束、唇袋、牙舌及形态键实现。眉颊与唇周柔光仍用画师。`ART_FACE_V8` 控制眼型和光学，`ART_EXPRESSIONS` 选择菜单与静息口形，不能切换成画在脸上的眼口。两种鞋腔只改变足姿和实衣余量。
+- [两份抬臂校正输入](common/data/pose/)是已有的预烘焙数据，不是可丢弃缓存。固定位置、大小与内容摘要由独立工单核实，角色只选择是否启用。
 - [独立立绘工具](docs/WORKFLOW_FOR_WEAK_LLMS.md) 单文件直接运行。看具体轮廓、红线、近景和源码；不要拿命中数或程序返回值评价画面品质。
+- [部件与立绘出参](docs/M10_COMPONENTS.md)：从一张正面立绘取得裙长、摆宽、腰线、袖径、三色和装饰候选，粘贴到新角色试版；按实际输出核算可重建源码，不把所有数值表当成自动化。
 
 ## 许可
 

@@ -23,8 +23,7 @@
 - 蕾丝镂空花边：荷叶裙下摆的扇形花边带——同色绣线网眼、淡紫灰阴影的镂空孔、珍珠钉线与银白小星；
   袜口 24 罗纹、袜身 V 形针织线圈、皮革细粒与涂蜡高光、鞋带缎面斜纹、厚底虹彩柱纹。
 - 白布用更浅的 PEARL_LIGHT/SILVER 线色；避免暖灰褐暗边在象牙/荷叶布上读成褐色污点。
-- 缓存键 = 配方 JSON + TEX_VERSION + stitch.py 字节；改画法时递增该族的 STYLE_REV（写进 Recipe.extra），
-  只让该族旧缓存失效，其余族继续命中。
+- 缓存键含配方、版本、针线笔刷、通用画师与本文件内容；调画稿后自动重画，不靠手动改版。
 - 柔和褶皱 AO：每类布料有各自的垂坠/聚褶/张力场，写入 Sheet.tone/light（同 top_tex.Fold/Gleam 语言）。
 
 数值依据
@@ -36,21 +35,24 @@
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import time
-from typing import Any, Final, Literal
+from typing import Any, Final
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import gaussian_filter
 
-from common import stitch
-from common.stitch import BEAD, GOLD, GOLDW, WHITE, Thread
+from common import fabric_paint as fabric, stitch
+from common.fabric_paint import (
+    diamond_net, folds as _folds, gather_field as _gather_field, hex_luma, hsv as _hsv,
+    light_folds as _folds_apply, mix_hex, pixel_noise as _pixel_noise, plain_field, rgb,
+    scallop_band, scale_hex, tohex, twill_field,
+)
+from common.stitch import BEAD, Thread, ss as _smooth
 from common.paths import ROOT
 
 TAU: Final[float] = 2.0 * math.pi
@@ -69,44 +71,6 @@ PEARL_LIGHT: Final[Thread] = ("#D6C9DF", "#F7F0F8", "#FFFFFF")
 
 class RecipeError(ValueError):
     """绘制配方缺失/非法。"""
-
-
-def rgb(h: str) -> np.ndarray:
-    h = h.strip().lstrip("#")
-    return np.array([int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4)], dtype=np.float32)
-
-
-def tohex(c: Any) -> str:
-    c = np.clip(np.asarray(c, dtype=np.float64), 0.0, 1.0)
-    return "#" + "".join(f"{int(round(float(v) * 255.0)):02X}" for v in c[:3])
-
-
-def mix_hex(a: str, b: str, t: float) -> str:
-    return tohex(rgb(a) * (1.0 - t) + rgb(b) * t)
-
-
-def scale_hex(a: str, k: float) -> str:
-    return tohex(rgb(a) * k)
-
-
-def hex_luma(h: str) -> float:
-    c = rgb(h)
-    return float(0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
-
-
-def _smooth(a: float, b: float, x: Any) -> Any:
-    t = np.clip((x - a) / (b - a), 0.0, 1.0)
-    return t * t * (3.0 - 2.0 * t)
-
-
-def _pixel_noise(rng: np.random.Generator, h: int, w: int, sigma: float) -> np.ndarray:
-    """零均值、单位方差的平滑噪声（sigma 像素）的 float32 数组。"""
-    q = rng.standard_normal((h, w), dtype=np.float32)
-    if sigma > 0.05:
-        q = gaussian_filter(q, sigma, mode=("reflect", "wrap"))
-    q -= q.mean()
-    sd = float(q.std())
-    return (q / max(sd, 1e-6)).astype(np.float32)
 
 
 # ---------------------------------------------------------------------------------------- 配方
@@ -197,20 +161,21 @@ def _skip_name(name: str) -> bool:
     return True
 
 
-def _hsv(h: str) -> tuple[float, float, float]:
-    c = rgb(h)
-    r, g, b = (float(v) for v in c)
-    mx, mn = max(r, g, b), min(r, g, b)
-    d = mx - mn
-    if d < 1e-6:
-        hue = 0.0
-    elif mx == r:
-        hue = ((g - b) / d) % 6.0
-    elif mx == g:
-        hue = (b - r) / d + 2.0
-    else:
-        hue = (r - g) / d + 4.0
-    return hue / 6.0, (d / mx if mx > 1e-6 else 0.0), mx
+def cloth_part(name: str, *, explicit: bool = False) -> str:
+    """Resolve the UV convention. A forced material may fall outside the auto-painted list."""
+    k = name.lower()
+    for prefix, part in (("gm_top_", "top"), ("gm_sleeve_", "sleeve"), ("gemsk_", "skirt")):
+        if k.startswith(prefix):
+            return part
+    if not explicit and k.startswith("gm_ribbon_"):
+        return "ribbon"
+    if "platform" in k:
+        return "platform"
+    if "sock" in k or "lining" in k or (explicit and "legwarmer" in k):
+        return "sock"
+    if "strap" in k or (explicit and ("band" in k or "garter" in k or k.startswith("gem_thigh_"))):
+        return "band"
+    return "shoe"
 
 
 def infer_style(name: str, base: str, shade: str, part: str) -> str:
@@ -226,9 +191,7 @@ def infer_style(name: str, base: str, shade: str, part: str) -> str:
         return "satin_plain"
     suffix = k.split("_", 2)[-1] if k.startswith(("gm_top_", "gm_sleeve_")) else (k[len("gm_ribbon_"):] if k.startswith("gm_ribbon_") else k.split("_", 1)[-1])
     suf = suffix.lower()
-    if "twilight" in suf:
-        return "night_gradient"
-    if "lunarsilk" in suf:
+    if "twilight" in suf or "lunarsilk" in suf:
         return "night_gradient"
     if suf == "orchid" and k.startswith("gemsk_"):
         return "orchid_gradient"
@@ -242,7 +205,7 @@ def infer_style(name: str, base: str, shade: str, part: str) -> str:
         return "flounce_under" if "wisteria" in suf else "flounce"
     if any(t in suf for t in ("orchid", "iris", "purple")):
         return "orchid"
-    if any(t in suf for t in ("lilac",)):
+    if "lilac" in suf:
         return "lilac"
     if any(t in suf for t in ("sky", "periwinkle", "blue")):
         return "sky"
@@ -250,7 +213,7 @@ def infer_style(name: str, base: str, shade: str, part: str) -> str:
         return "ivory"
     if any(t in suf for t in ("midnight", "navy", "binding", "night", "dark", "indigo")):
         return "midnight"
-    # 颜色兜底（给 lead 重做后的新增 gm_top_*/gm_sleeve_* 名）
+    # 新布料名没有已知词元时按色相、饱和度和亮度归类。
     hue, sat, val = _hsv(base)
     if val < 0.34:
         return "midnight"
@@ -265,18 +228,12 @@ def infer_style(name: str, base: str, shade: str, part: str) -> str:
     return "ivory"
 
 
-# 默认分辨率档：主视觉布料 2K；次要/小件 1K；hero 由 extra=("hero", True) 提到 4K（实际由 paint_v6 决定）。
+# 主布面族和额外画法均为 2K；保留旧画稿对主布面集合的查询。
 MAIN_STYLES: Final[frozenset[str]] = frozenset({
     "midnight", "ivory", "orchid", "sky", "flounce", "flounce_under", "night_gradient", "orchid_gradient",
     "knit", "cuff", "leather", "strap",
 })
-DEFAULT_SIZES: Final[dict[str, int]] = {
-    "midnight": 2048, "ivory": 2048, "orchid": 2048, "sky": 2048, "flounce": 2048, "flounce_under": 2048,
-    "night_gradient": 2048, "orchid_gradient": 2048, "knit": 2048, "cuff": 2048, "leather": 2048,
-    "strap": 2048, "satin_plain": 2048, "lilac": 2048, "lilac_lining": 2048, "lining_dark": 2048,
-    "lining_light": 2048, "opal": 2048, "welt": 2048,
-}
-# 画法修订号：只在某画法族的贴图内容改变时递增；写进 Recipe.extra → 只有该族旧缓存失效，其余族继续命中。
+# 画法修订作为配方的一部分，和画师源码一起参与缓存键。
 STYLE_REV: Final[dict[str, int]] = {
     "leather": 1, "knit": 1, "cuff": 1, "flounce": 1, "flounce_under": 1, "ivory": 1, "sky": 1,
 }
@@ -287,22 +244,7 @@ def recipe_for(name: str, colors: dict[str, tuple[str, str]], *, size: int | Non
     if _skip_name(name):
         return None
     k = name.lower()
-    if not k.startswith(("gm_top_", "gm_sleeve_", "gemsk_", "gem_shoe_", "gem_thigh_", "gm_ribbon_")):
-        return None
-    if k.startswith("gm_top_"):
-        part = "top"
-    elif k.startswith("gm_sleeve_"):
-        part = "sleeve"
-    elif k.startswith("gemsk_"):
-        part = "skirt"
-    elif k.startswith("gem_shoe_"):
-        part = "platform" if "platform" in k else ("sock" if "sock" in k or "lining" in k else ("band" if "strap" in k else "shoe"))
-    elif k.startswith("gem_thigh_"):
-        part = "band"
-    elif k.startswith("gm_ribbon_"):
-        part = "ribbon"
-    else:
-        part = "other"
+    part = cloth_part(k)
     dip = DIPS.get(k)
     colors = {str(key).lower(): val for key, val in colors.items()}
     if dip is not None:
@@ -333,309 +275,54 @@ def recipe_for(name: str, colors: dict[str, tuple[str, str]], *, size: int | Non
                   relief=False, dip=dip, source="toon" if k in colors else "table", extra=tuple(extra))
 
 
-# ---------------------------------------------------------------------------------------- 画布与针线
-class Canvas:
-    """一块 wrap 的画布：uv 在像素中心取值，米制 y 朝上（v=1 在贴图顶部，Blender 图像行序）。"""
+# 布面尺寸与针线选色属于画稿；珠点和星菱是亮丝，只有绞绳写金属掩码。
+class Canvas(fabric.WovenUV):
+    span = CANVAS
+    seam = "#F3D8AF"
+    piping = CHAMPAGNE
+    beads = BEAD
+    inset = GOLD_SOFT
+    reflective = False
 
-    def __init__(self, w: int, h: int, seed: int = 1, wrap: bool = True, canvas: float = CANVAS) -> None:
-        self.w: int = int(w)
-        self.h: int = int(h)
-        self.canvas: float = float(canvas)
-        self.wrap: bool = bool(wrap)
-        self.dx: float = self.canvas / self.w
-        self.dy: float = self.canvas / self.h
-        ys = -(np.arange(self.h, dtype=np.float64) + 0.5) / self.h * self.canvas
-        self.s: stitch.Sheet = stitch.Sheet(self.w, self.h, 0.0, self.dx, ys, wrap=self.wrap, seed=seed)
-        self.seed: int = seed
-        self.rng: np.random.Generator = np.random.default_rng(seed)
-        self.u1: np.ndarray = ((np.arange(self.w, dtype=np.float32) + 0.5) / self.w).reshape(1, -1)
-        self.v1: np.ndarray = (1.0 - (np.arange(self.h, dtype=np.float32) + 0.5) / self.h).reshape(-1, 1)
+    def night_border(self, part: str) -> None:
+        if part == "top":
+            runs, studs, n, sides, w = (0.034, 0.052, 0.948, 0.966), (0.043, 0.957), 40, (0.010, 0.990), 0.00058
+        elif part == "sleeve":
+            runs, studs, n, sides, w = (0.045, 0.933, 0.953), (0.943,), 48, (0.012, 0.988), 0.00058
+        else:
+            runs, studs, n, sides, w = (0.040, 0.058, 0.940, 0.962), (0.049,), 44, (0.012, 0.988), 0.00062
+        self.border(runs, "#F5D9AD", (0.0023, 0.00105, 0.00062), beads=studs,
+                    bead_size=(n, 0.0018), pal=CHAMPAGNE, sides=sides, side_width=w)
 
-    # --- 坐标（米制，x 右 +，y 上 +）
-    def X(self, u: Any) -> np.ndarray:
-        return np.asarray(u, dtype=np.float64) * self.canvas
+    def bright_dust(self, rng, count, sizes, weights, cutoff, gold, turn) -> None:
+        for _ in range(count):
+            u, v = float(rng.uniform(0.05, 0.95)), float(rng.uniform(0.08, 0.92))
+            r = float(rng.choice(sizes, p=weights))
+            self.star(u, v, r, rays=8 if r > cutoff else 4, pal=GOLD_SOFT if rng.random() < gold else SILVER,
+                      rot=float(rng.uniform(-turn, turn)))
 
-    def Y(self, v: Any) -> np.ndarray:
-        return (np.asarray(v, dtype=np.float64) - 1.0) * self.canvas
-
-    def hline(self, v: float, u0: float = 0.0, u1: float = 1.0, waves: float = 0.0, count: float = 1.0, phase: float = 0.0, n: int = 2) -> np.ndarray:
-        """水平线（沿 u），可选正弦游丝 waves~0.01（UV 幅度）count 个周期。"""
-        uu = np.linspace(u0, u1, max(2, n))
-        vv = v + waves * np.sin(TAU * (count * uu) + phase)
-        return np.stack([uu * self.canvas, (vv - 1.0) * self.canvas], axis=1)
-
-    def vline(self, u: float, v0: float = 0.0, v1: float = 1.0, waves: float = 0.0, count: float = 1.0, phase: float = 0.0, n: int = 2) -> np.ndarray:
-        vv = np.linspace(v0, v1, max(2, n))
-        uu = u + waves * np.sin(TAU * (count * vv) + phase)
-        return np.stack([uu * self.canvas, (vv - 1.0) * self.canvas], axis=1)
-
-    # --- 针线（全部走 stitch.Sheet 的 twist/stitches 画笔）
-    def sew_h(self, v: float, col: str = "#F3D8AF", on: float = 0.0023, off: float = 0.00105, w: float = 0.00058,
-              u0: float = 0.0, u1: float = 1.0, waves: float = 0.0, count: float = 1.0, phase: float = 0.0) -> None:
-        n = 160 if waves > 0 else 0
-        self.s.sew(self.hline(v, u0, u1, waves, count, phase, 2 if n == 0 else n), col=col, on=on, off=off, w=w,
-                    n=0 if waves > 0 else 2, pull=0.05, cross=0.07)
-
-    def sew_v(self, u: float, col: str = "#F3D8AF", on: float = 0.0023, off: float = 0.00105, w: float = 0.00058,
-              v0: float = 0.0, v1: float = 1.0, waves: float = 0.0, count: float = 1.0, phase: float = 0.0) -> None:
-        n = 160 if waves > 0 else 0
-        self.s.sew(self.vline(u, v0, v1, waves, count, phase, 2 if n == 0 else n), col=col, on=on, off=off, w=w,
-                    n=120 if waves > 0 else 2, pull=0.05, cross=0.07)
-
-    def cord_h(self, v: float, w: float = 0.0022, pal: Thread = CHAMPAGNE, u0: float = 0.0, u1: float = 1.0,
-               waves: float = 0.0, count: float = 1.0, phase: float = 0.0) -> None:
-        n = 180 if waves > 0 else 0
-        self.s.cord(self.hline(v, u0, u1, waves, count, phase, 2 if n == 0 else n), w=w, pal=pal, n=0 if waves > 0 else 2,
-                     metal=1.0, pitch=w * 1.25)
-
-    def cord_v(self, u: float, w: float = 0.0022, pal: Thread = CHAMPAGNE, v0: float = 0.0, v1: float = 1.0,
-               waves: float = 0.0, count: float = 1.0, phase: float = 0.0) -> None:
-        n = 180 if waves > 0 else 0
-        self.s.cord(self.vline(u, v0, v1, waves, count, phase, 2 if n == 0 else n), w=w, pal=pal, n=140 if waves > 0 else 2,
-                     metal=1.0, pitch=w * 1.25)
-
-    def bead_h(self, v: float, step: float, r: float = 0.0019, pal: Thread = BEAD, metal: float = 1.0,
-               phase: float = 0.0, waves: float = 0.0, count: float = 1.0) -> None:
-        count_ = max(1, int(round(1.0 / step)))
-        for i in range(count_):
-            uu = ((i + 0.5 + phase) / count_) % 1.0
-            vv = v + waves * float(np.sin(TAU * (count * uu)))
-            self.s.knot(uu * self.canvas, (vv - 1.0) * self.canvas, r, pal=pal, metal=0.0)
-
-    def bead_v(self, u: float, step: float, r: float = 0.0019, pal: Thread = BEAD, metal: float = 1.0, phase: float = 0.0) -> None:
-        count_ = max(1, int(round(1.0 / step)))
-        for i in range(count_):
-            vv = (i + 0.5 + phase) / count_
-            self.s.knot(u * self.canvas, (vv - 1.0) * self.canvas, r, pal=pal, metal=0.0)
-
-    # --- 星芒/菱形金属线（直接在像素窗口里盖章，走 Sheet.put 的金属 alpha 与浮雕高度）
-    def _pix_window(self, u: float, v: float, reach_m: float) -> tuple[slice, slice] | None:
-        cx = float(np.mod(u, 1.0)) * self.w
-        cy = (1.0 - float(v)) * self.h
-        rx = int(math.ceil(reach_m / self.dx)) + 2
-        ry = int(math.ceil(reach_m / self.dy)) + 2
-        c0, c1 = max(0, int(math.floor(cx - rx))), min(self.w, int(math.ceil(cx + rx)) + 1)
-        r0, r1 = max(0, int(math.floor(cy - ry))), min(self.h, int(math.ceil(cy + ry)) + 1)
-        if c1 <= c0 or r1 <= r0:
-            return None
-        return slice(r0, r1), slice(c0, c1)
-
-    def _local(self, win: tuple[slice, slice], u: float, v: float) -> tuple[np.ndarray, np.ndarray]:
-        r0, c0 = win[0].start or 0, win[1].start or 0
-        hh = win[0].stop - r0  # type: ignore[operator]
-        ww = win[1].stop - c0  # type: ignore[operator]
-        xs = (((np.arange(c0, c0 + ww) + 0.5) / self.w - float(u)) * self.canvas).astype(np.float32)[None, :]
-        ys = (((1.0 - (np.arange(r0, r0 + hh) + 0.5) / self.h) - float(v)) * self.canvas).astype(np.float32)[:, None]
-        return np.broadcast_to(xs, (hh, ww)), np.broadcast_to(ys, (hh, ww))
-
-    @staticmethod
-    def _rot(x: np.ndarray, y: np.ndarray, ang: float) -> tuple[np.ndarray, np.ndarray]:
-        c, s = math.cos(ang), math.sin(ang)
-        return x * c + y * s, -x * s + y * c
-
-    @staticmethod
-    def _astroid(x: np.ndarray, y: np.ndarray, a: float, b: float, p: float = 0.58) -> np.ndarray:
-        return (np.abs(x) / max(a, 1e-9)) ** p + (np.abs(y) / max(b, 1e-9)) ** p
-
-    @staticmethod
-    def _thread_colour(f: np.ndarray, x: np.ndarray, y: np.ndarray, r: float, pal: Thread, core: bool = True) -> np.ndarray:
-        d, m, l = (rgb(c) for c in pal)
-        light = np.clip(0.42 + 0.38 * (-0.55 * x + 0.82 * y) / max(r, 1e-9) + 0.30 * (1.0 - np.clip(f, 0, 2)) - 0.18 * np.clip(f, 0, 2), 0.0, 1.0)
-        if core:
-            light = np.clip(light + 0.55 * np.exp(-((x * x + y * y) / max(0.28 * r, 1e-9) ** 2)), 0.0, 1.0)
-        lo = d[None, None, :] + (m - d)[None, None, :] * np.clip(light * 2.0, 0, 1)[..., None]
-        hi = m[None, None, :] + (l - m)[None, None, :] * np.clip(light * 2.0 - 1.0, 0, 1)[..., None]
-        return np.where((light < 0.5)[..., None], lo, hi).astype(np.float32)
-
-    def star(self, u: float, v: float, r_m: float, rays: int = 8, pal: Thread = GOLD_SOFT, metal: float = 1.0,
-             rot: float = 0.0, lift: float = 0.0007, long: float = 1.22, thin: float = 1.0) -> None:
-        """一颗八芒/四芒星（astroid 凹边星形）：主星 + 45° 副星 + 高光核。r_m：米制半径。"""
-        win = self._pix_window(u, v, r_m * 2.1)
-        if win is None:
-            return
-        x, y = self._local(win, float(u), float(v))
-        xr, yr = self._rot(x, y, -rot)
-        r = r_m
-        f = self._astroid(xr, yr, r * thin, r * long, 0.60)
-        if rays >= 8:
-            x2, y2 = self._rot(xr, yr, math.radians(45.0))
-            f = np.minimum(f, self._astroid(x2, y2, r * 0.58 * thin, r * 0.74, 0.62))
-        cov = np.clip((1.0 - f) * (r / self.dx) * 0.85, 0.0, 1.0).astype(np.float32)
-        if not np.any(cov > 0):
-            return
-        col = self._thread_colour(f, xr, yr, r, pal)
-        h = (lift * (0.30 + 0.70 * np.sqrt(np.clip(1.0 - f, 0.0, 1.0)))).astype(np.float32)
-        # 星芒/菱片是“亮丝绣线”而不是金属绞绳：不写金属 alpha。否则 relief 的金色法线渐变会把平视的小星压成
-        # 深棕/黑点（相机-facing 的法线在 toon.GOLD ramp 上落在暗端），在腰封与袜口上像脏点。金属感只留给长绞绳。
-        self.s.put(win, cov, col, h, 0.0)
-
-    def lozenge(self, u: float, v: float, a_m: float, b_m: float, pal: Thread = GOLD_SOFT, metal: float = 1.0,
-                rot: float = 0.0, lift: float = 0.0006) -> None:
-        """菱形绣片（四角星芒的短轴版）：|x|/a + |y|/b <= 1，带切面明暗。"""
-        win = self._pix_window(u, v, max(a_m, b_m) * 1.8)
-        if win is None:
-            return
-        x, y = self._local(win, float(u), float(v))
-        xr, yr = self._rot(x, y, -rot)
-        f = np.abs(xr) / max(a_m, 1e-9) + np.abs(yr) / max(b_m, 1e-9)
-        cov = np.clip((1.0 - f) * (min(a_m, b_m) / self.dx) * 0.85, 0.0, 1.0).astype(np.float32)
-        if not np.any(cov > 0):
-            return
-        d, m, l = (rgb(c) for c in pal)
-        side = (np.sign(xr) * 0.5 + 0.5) * 0.35 + np.clip(1.0 - f, 0, 1) * 0.5 + 0.12
-        light = np.clip(side, 0.0, 1.0)
-        lo = d[None, None, :] + (m - d)[None, None, :] * np.clip(light * 2.0, 0, 1)[..., None]
-        hi = m[None, None, :] + (l - m)[None, None, :] * np.clip(light * 2.0 - 1.0, 0, 1)[..., None]
-        col = np.where((light < 0.5)[..., None], lo, hi).astype(np.float32)
-        h = (lift * (0.35 + 0.65 * np.clip(1.0 - f, 0, 1))).astype(np.float32)
-        self.s.put(win, cov, col, h, 0.0)
-
-    # --- 向量化花形掩码（只做叠加层，不写针线）
-    def star_mask(self, u: float, v: float, r_px: float, rays: int = 8, rot: float = 0.0, long: float = 1.2,
-                  out: np.ndarray | None = None) -> np.ndarray | None:
-        """在像素空间盖一颗星到 float32 掩码数组（0..1），供同色提花/金线叠加层使用。"""
-        if out is None:
-            out = np.zeros((self.h, self.w), dtype=np.float32)
-        cx = float(np.mod(u, 1.0)) * self.w
-        cy = (1.0 - float(v)) * self.h
-        rx = int(math.ceil(r_px * 2.2)) + 2
-        c0, c1 = max(0, int(math.floor(cx - rx))), min(self.w, int(math.ceil(cx + rx)) + 1)
-        r0, r1 = max(0, int(math.floor(cy - rx))), min(self.h, int(math.ceil(cy + rx)) + 1)
-        if c1 <= c0 or r1 <= r0:
-            return out
-        xs = ((np.arange(c0, c1) + 0.5) - cx).astype(np.float32)[None, :]
-        ys = ((cy - (np.arange(r0, r1) + 0.5))).astype(np.float32)[:, None]
-        x, y = np.broadcast_arrays(xs, ys)
-        xr, yr = self._rot(x, y, -rot)
-        f = self._astroid(xr, yr, r_px / long, r_px * long, 0.60)
-        if rays >= 8:
-            x2, y2 = self._rot(xr, yr, math.radians(45.0))
-            f = np.minimum(f, self._astroid(x2, y2, r_px * 0.56, r_px * 0.72, 0.62))
-        cov = np.clip((1.0 - f) * r_px * 0.9, 0.0, 1.0).astype(np.float32)
-        out[r0:r1, c0:c1] = np.maximum(out[r0:r1, c0:c1], cov)
-        return out
+    def night_jacquard(self, mesh, radii, seed, sparkle, blend):
+        net = diamond_net(self.w, self.h, *mesh)
+        stars = _star_jacquard(self, 4, 5, radii[0] * self.w, radii[1] * self.w, seed=seed, sparkle=sparkle)
+        return np.clip(blend[0] * net + blend[1] * stars, 0.0, 1.0).astype(np.float32)
 
 
-# ---------------------------------------------------------------------------------------- 叠加层（基布织纹/提花/蕾丝）
-def twill_field(u1: np.ndarray, v1: np.ndarray, nu: int, nv: int, slant: float = 1.0, seed: float = 0.0) -> np.ndarray:
-    """2/2 斜纹的平行斜向浮线 + 细经纱/纬纱颤动，约 [-1, 1]。u1 (1,W), v1 (H,1)。
-
-    主项是沿布面斜走的平行浮线（不是菱形网格）；第二项是同一斜纹的两倍频细棱；
-    第三项沿经纱方向缓慢起伏，给每根纱一点无规则的手织感。"""
-    p = nu * u1 + slant * nv * v1
-    rib = np.sin(TAU * p + seed)
-    fine = np.sin(TAU * (2.0 * p + 0.18) + seed * 0.7 + 0.35 * np.sin(TAU * 0.5 * p))
-    warp = np.sin(TAU * (2.0 * nu * u1 - slant * 0.11 * nv * v1) + 0.7)
-    return (0.64 * rib + 0.21 * fine + 0.15 * warp).astype(np.float32)
-
-
-def plain_field(u1: np.ndarray, v1: np.ndarray, nu: int, nv: int, seed: float = 0.0) -> np.ndarray:
-    """平纹/细纱：经纬交叉点的小方粒，约 [-1, 1]。"""
-    a = np.cos(TAU * nu * u1 + seed) * np.cos(TAU * nv * v1 + 0.4 + seed * 0.3)
-    b = np.sin(TAU * (nu * u1 + 0.5) + seed * 1.3) * 0.35
-    return (0.8 * a + b).astype(np.float32)
-
-
-def diamond_net(w: int, h: int, cells: int, width_px: float, offset: float = 0.0) -> np.ndarray:
-    """菱形纱网线（同色提花底）：两个 ±45° 的周期线族，u 向严格闭合。"""
-    x = (np.arange(w, dtype=np.float32) + 0.5)[None, :]
-    y = (np.arange(h, dtype=np.float32) + 0.5)[:, None]
-    s = w / cells
-    q1 = np.mod((x + y + offset * s) / s + 0.5, 1.0) - 0.5
-    q2 = np.mod((x - y + offset * s) / s + 0.5, 1.0) - 0.5
-    wd = width_px / s
-    l1 = np.exp(-((q1 / wd) ** 2)).astype(np.float32)
-    l2 = np.exp(-((q2 / wd) ** 2)).astype(np.float32)
-    return np.maximum(l1, l2)
-
-
-def scallop_band(cv: Canvas, y0: float, y1: float, k: int, depth: float = 0.045, phase: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
-    """荷叶下摆的扇形花边带：返回 (band 0..1, edge 0..1)。
-    y0 = 花边带顶部（较小的 v），y1 = 扇底基线；扇尖在 v=y1+depth*... 方向（v 向下摆增大）。"""
-    u = cv.u1
-    v = cv.v1
-    fr = np.mod(u * k + phase, 1.0)
-    lobe = 1.0 - (2.0 * fr - 1.0) ** 2  # 0..1, 扇弧高度
-    edge_v = y1 + depth * (lobe ** 0.72).astype(np.float32)
-    band = ((v >= y0) & (v <= edge_v)).astype(np.float32)
-    edge = np.exp(-(((v - edge_v) / 0.0045) ** 2)).astype(np.float32)
-    return band, edge
-
-
-# ---------------------------------------------------------------------------------------- 叠加层容器与公共布面
 @dataclass(slots=True)
-class Overlay:
-    """基布织纹/提花的后叠加参数（只作用于布料像素；针线区域不动）。颜色为 sRGB 十六进制。"""
-
-    hi: str | None = None
-    lo: str | None = None
-    weave: np.ndarray | None = None
-    weave_hi: float = 0.0
-    weave_lo: float = 0.0
-    motif: np.ndarray | None = None
-    motif_hi: str | None = None
-    motif_amp: float = 0.0
-    recolor: np.ndarray | None = None        # (H,1,3) 或 (H,W,3)：虹彩/渐变，直接替换布料基色
-    dark: np.ndarray | None = None           # 0..1 同色加深（镂空孔/褶皱凹处）
-    dark_amt: float = 0.0
-    shadow: np.ndarray | None = None         # 0..1 透底/镂空孔：向 shadow_col 混色（不变成灰黑）
+class Overlay(fabric.Layers):
     shadow_col: str = "#B7A9CE"
-    shadow_amt: float = 0.0
-    glow: np.ndarray | None = None           # 0..1 加亮（蕾丝高光/虹彩柱闪）
     glow_col: str = "#FFFFFF"
-    glow_amt: float = 0.0
     contrast: float = 1.0
-
-
-def _folds(cv: Canvas, waves: list[tuple[float, float, float]], seed: float = 0.0) -> np.ndarray:
-    """不可公度波叠加的垂坠场，约 [-1, 1]；(ku, kv, amp)。"""
-    rng = np.random.default_rng(cv.seed + int(seed * 977))
-    f = np.zeros((cv.h, cv.w), dtype=np.float32)
-    norm = 0.0
-    for ku, kv, amp in waves:
-        f += np.float32(amp) * np.sin(TAU * (ku * cv.u1 + kv * cv.v1) + rng.uniform(0.0, TAU)).astype(np.float32)
-        norm += abs(amp)
-    return f / max(norm * 0.62, 1e-6)
-
-
-def _folds_apply(cv: Canvas, f: np.ndarray, depth: float = 0.11, light: float = 0.075, weight: np.ndarray | None = None) -> None:
-    w = 1.0 if weight is None else weight
-    neg = np.clip(-f, 0.0, 1.6)
-    pos = np.clip(f, 0.0, 1.6)
-    cv.s.tone[:] = np.clip(cv.s.tone + depth * neg * w, 0.0, 1.35)
-    cv.s.light[:] = np.maximum(cv.s.light, light * pos * w)
-
-
-def _speck_mask(cv: Canvas, rng: np.random.Generator, count: int, r_min: float, r_max: float, rays: int = 4) -> np.ndarray:
-    out = np.zeros((cv.h, cv.w), dtype=np.float32)
-    for _ in range(count):
-        u = float(rng.uniform(0.0, 1.0))
-        v = float(rng.uniform(0.02, 0.98))
-        r_px = float(rng.uniform(r_min, r_max)) * cv.w
-        cv.star_mask(u, v, r_px, rays=rays, rot=float(rng.uniform(-0.3, 0.3)), out=out)
-    return out
 
 
 def _lace_hem(cv: Canvas, y_top: float, y_base: float, depth: float, scallops: int, eye_v: float, eye_r: float,
               mesh: int = 44) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """扇形蕾丝花边带叠加层 -> (motif, dark, glow)。镂空孔用同色系加深模拟透底（不依赖透明排序）。"""
     band, edge = scallop_band(cv, y_top, y_base, scallops, depth)
-    u, v = cv.u1, cv.v1
-    x = (np.arange(cv.w, dtype=np.float32) + 0.5)[None, :]
-    y = (np.arange(cv.h, dtype=np.float32) + 0.5)[:, None]
-    s = cv.w / mesh
-    q1 = np.mod((x + y) / s + 0.5, 1.0) - 0.5
-    q2 = np.mod((x - y) / s + 0.5, 1.0) - 0.5
-    net = np.maximum(np.exp(-((q1 / 0.085) ** 2)), np.exp(-((q2 / 0.085) ** 2))).astype(np.float32)
-    fu = np.mod(u * scallops, 1.0) - 0.5
-    du = fu / scallops
-    dv = v - eye_v
-    rr = np.sqrt(du * du + dv * dv)
-    hole = (1.0 - _smooth(eye_r * 0.50, eye_r * 0.74, rr)).astype(np.float32)
-    ring = np.exp(-(((rr - eye_r * 0.88) / (eye_r * 0.15)) ** 2)).astype(np.float32)
-    ring2 = (0.62 * np.exp(-(((rr - eye_r * 1.24) / (eye_r * 0.085)) ** 2))).astype(np.float32)
-    ang = np.arctan2(dv, du)
-    petal = ((0.5 + 0.5 * np.cos(6.0 * ang + math.pi)) ** 2 * np.exp(-(((rr - eye_r * 1.52) / (eye_r * 0.22)) ** 2))).astype(np.float32)
+    net = diamond_net(cv.w, cv.h, mesh, 0.085, relative=True)
+    hole, ring, ring2, petal = fabric.eyelets(
+        cv, scallops, eye_v, eye_r, opening=(0.50, 0.74), inner=(0.88, 0.15),
+        outer=(1.24, 0.085, 0.62), petals=6, fringe=(1.52, 0.22),
+    )
     motif = np.clip(0.52 * band + 0.58 * net * band + 0.98 * ring * band + ring2 * band + 0.55 * petal * band + 0.9 * edge, 0.0, 1.0)
     dark = np.clip(0.92 * hole + 0.20 * band * (1.0 - net), 0.0, 1.0).astype(np.float32)
     glow = np.clip(0.55 * ring + 0.8 * edge, 0.0, 1.0).astype(np.float32)
@@ -656,14 +343,14 @@ def _star_jacquard(cv: Canvas, nx: int, ny: int, r_big: float, r_small: float, s
                          rot=0.0 if big else 0.35, long=1.18 if big else 1.3, out=out)
             cv.star_mask((i + 1.0) / nx, (j + 0.5) / ny, r_small * 0.62, rays=4, rot=0.0, out=out)
     if sparkle > 0:
-        sp = _speck_mask(cv, rng, sparkle, 0.0009, 0.0022, rays=4)
+        sp = cv.dust(rng, sparkle, (0.0009, 0.0022), rays=4, v_bounds=(0.02, 0.98), rotation=(-0.3, 0.3))
         np.maximum(out, sp, out=out)
     return out
 
 
 # ---------------------------------------------------------------------------------------- 各画法族
 def _dress_midnight(cv: Canvas, rec: Recipe) -> Overlay:
-    """深靛蓝缎：垂坠柔褶、宽缎光、满幅斜纹星空暗提花、稀疏真金属星屑、香槟金双行缝迹/珠点。"""
+    """深靛蓝缎：垂坠柔褶、宽缎光、满幅斜纹星空暗提花、稀疏亮丝星屑、香槟金双行缝迹/珠点。"""
     rng = np.random.default_rng(cv.seed + 11)
     u, v = cv.u1, cv.v1
     part = rec.part
@@ -676,49 +363,23 @@ def _dress_midnight(cv: Canvas, rec: Recipe) -> Overlay:
         f = _folds(cv, [(6.4, 0.22, 1.0), (9.3, -0.16, 0.58), (3.6, 0.5, 0.55), (12.2, 0.34, 0.25)])
         f = f * (0.42 + 0.58 * v)
     _folds_apply(cv, f, depth=0.125, light=0.080)
-    band = (0.5 + 0.5 * np.cos(TAU * (2.3 * u + 0.16 * v + 0.05 * np.sin(TAU * 1.7 * v)))) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.085 * band).astype(np.float32))
+    fabric.cosine_sheen(cv.s, 2.3 * u + 0.16 * v + 0.05 * np.sin(TAU * 1.7 * v), 3, 0.085)
     if part == "skirt":
         cv.s.light[:] = np.maximum(cv.s.light, (0.070 * _smooth(0.925, 1.0, v)).astype(np.float32))
     elif part == "sleeve":
         cv.s.tone[:] = np.clip(cv.s.tone + 0.10 * _smooth(0.85, 1.0, v), 0.0, 1.35)
         cv.s.light[:] = np.maximum(cv.s.light, (0.06 * _smooth(0.94, 1.0, v)).astype(np.float32))
     # 金线缝迹：上下边各两行 + 珠点
-    col = "#F5D9AD"
-    if part == "top":
-        for vv in (0.034, 0.052, 0.948, 0.966):
-            cv.sew_h(vv, col=col, on=0.0023, off=0.00105, w=0.00062)
-        cv.bead_h(0.043, 1.0 / 40.0, r=0.0018, pal=CHAMPAGNE)
-        cv.bead_h(0.957, 1.0 / 40.0, r=0.0018, pal=CHAMPAGNE)
-        for uu in (0.010, 0.990):
-            cv.sew_v(uu, col=col, on=0.0023, off=0.00105, w=0.00058)
-    elif part == "sleeve":
-        for vv in (0.045, 0.933, 0.953):
-            cv.sew_h(vv, col=col, on=0.0023, off=0.00105, w=0.00062)
-        cv.bead_h(0.943, 1.0 / 48.0, r=0.0018, pal=CHAMPAGNE)
-        for uu in (0.012, 0.988):
-            cv.sew_v(uu, col=col, on=0.0023, off=0.00105, w=0.00058)
-    else:
-        for vv in (0.040, 0.058, 0.940, 0.962):
-            cv.sew_h(vv, col=col, on=0.0023, off=0.00105, w=0.00062)
-        cv.bead_h(0.049, 1.0 / 44.0, r=0.0018, pal=CHAMPAGNE)
-        for uu in (0.012, 0.988):
-            cv.sew_v(uu, col=col, on=0.0023, off=0.00105, w=0.00062)
-    # 真金属星屑：手放主星 + 固定种子微星
+    cv.night_border(part)
+    # 手放主星 + 固定种子亮丝微星
     hero = [(0.30, 0.36, 0.0030), (0.70, 0.64, 0.0024), (0.52, 0.30, 0.0018)] if part != "top" else [(0.28, 0.40, 0.0028), (0.72, 0.62, 0.0022)]
     for su, sv, sr in hero:
         cv.star(su, sv, sr, rays=8, pal=GOLD_SOFT, metal=1.0, rot=0.05)
     spots = 26 if part != "skirt" else 20
-    for _ in range(spots):
-        su, sv = float(rng.uniform(0.05, 0.95)), float(rng.uniform(0.08, 0.92))
-        sr = float(rng.choice([0.0010, 0.0013, 0.0017, 0.0023], p=[0.44, 0.30, 0.19, 0.07]))
-        cv.star(su, sv, sr, rays=8 if sr > 0.00135 else 4, pal=GOLD_SOFT if rng.random() < 0.62 else SILVER,
-                metal=1.0, rot=float(rng.uniform(-0.35, 0.35)))
+    cv.bright_dust(rng, spots, [0.0010, 0.0013, 0.0017, 0.0023], [0.44, 0.30, 0.19, 0.07], 0.00135, 0.62, 0.35)
     # 叠加层：斜纹 + 菱形纱网 + 星空提花 + 微尘
     weave = twill_field(u, v, 112, 136, 1.0, 0.4)
-    net = diamond_net(cv.w, cv.h, 12, 1.15)
-    stars = _star_jacquard(cv, 4, 5, 0.040 * cv.w, 0.024 * cv.w, seed=2, sparkle=90)
-    motif = np.clip(0.58 * net + 0.86 * stars, 0.0, 1.0).astype(np.float32)
+    motif = cv.night_jacquard((12, 1.15), (0.040, 0.024), 2, 90, (0.58, 0.86))
     return Overlay(
         hi=mix_hex(rec.base, "#C9C3FF", 0.62), lo=mix_hex(rec.base, rec.shade, 0.78),
         weave=weave, weave_hi=0.56, weave_lo=0.36,
@@ -735,8 +396,7 @@ def _dress_ivory(cv: Canvas, rec: Recipe) -> Overlay:
         f = _folds(cv, [(4.8, 0.3, 1.0), (7.1, -0.22, 0.58), (2.4, 0.7, 0.55), (10.4, 0.45, 0.3)])
         f = f * (0.30 + 0.70 * v)
         _folds_apply(cv, f, depth=0.23, light=0.13)
-        sheen = (0.5 + 0.5 * np.cos(TAU * (2.6 * u + 0.3 * v + 0.06 * np.sin(TAU * 1.3 * v)))) ** 3
-        cv.s.light[:] = np.maximum(cv.s.light, (0.06 * sheen).astype(np.float32))
+        fabric.cosine_sheen(cv.s, 2.6 * u + 0.3 * v + 0.06 * np.sin(TAU * 1.3 * v), 3, 0.06)
         cv.s.tone[:] = np.clip(cv.s.tone + 0.12 * _smooth(0.90, 1.0, v), 0.0, 1.35)
     else:
         f = _folds(cv, [(4.0, 0.5, 1.0), (6.3, -0.35, 0.55), (2.3, 0.85, 0.5)])
@@ -746,9 +406,8 @@ def _dress_ivory(cv: Canvas, rec: Recipe) -> Overlay:
     glow = np.zeros((cv.h, cv.w), dtype=np.float32)
     if lace_hem:
         # 金线针迹双行 + 珍珠钉线
-        for vv in (0.872, 0.889):
-            cv.sew_h(vv, col="#EFD3A9", on=0.0022, off=0.0011, w=0.00056)
-        cv.bead_h(0.905, 1.0 / 40.0, r=0.0017, pal=PEARL_LIGHT, metal=0.0)
+        cv.border((0.872, 0.889), "#EFD3A9", (0.0022, 0.0011, 0.00056),
+                  beads=(0.905,), bead_size=(40, 0.0017), pal=PEARL_LIGHT)
         lm, ld, lg = _lace_hem(cv, 0.928, 0.948, 0.048, 9, 0.962, 0.0145, mesh=46)
         motif_scatter = lm
         dark = ld
@@ -786,32 +445,18 @@ def _dress_orchid(cv: Canvas, rec: Recipe) -> Overlay:
     pinch = np.exp(-((u - 0.5) / 0.23) ** 2)
     f = f + 0.55 * pinch * np.sin(TAU * (2.3 * v + 0.35 * np.sin(TAU * u)))
     _folds_apply(cv, f, depth=0.115, light=0.085)
-    sheen = (0.5 + 0.5 * np.cos(TAU * (1.85 * v + 0.20 * np.sin(TAU * u) + 0.06 * np.sin(TAU * 2.0 * u)))) ** 4
-    cv.s.light[:] = np.maximum(cv.s.light, (0.105 * sheen).astype(np.float32))
-    for vv in (0.112, 0.142, 0.858, 0.888):
-        cv.sew_h(vv, col="#F8DFB6", on=0.0024, off=0.0011, w=0.00062)
+    fabric.cosine_sheen(cv.s, 1.85 * v + 0.20 * np.sin(TAU * u) + 0.06 * np.sin(TAU * 2.0 * u), 4, 0.105)
+    cv.border((0.112, 0.142, 0.858, 0.888), "#F8DFB6", (0.0024, 0.0011, 0.00062))
     cv.cord_h(0.065, w=0.0020, pal=CHAMPAGNE)
     cv.cord_h(0.935, w=0.0020, pal=CHAMPAGNE)
     # 腰封中线星链：大八芒星与小菱形交替，间隔珠点
-    for i in range(9):
-        su = (i + 0.5) / 9.0
-        if i % 2 == 0:
-            cv.star(su, 0.5, 0.0028, rays=8, pal=CHAMPAGNE, metal=1.0)
-        else:
-            cv.lozenge(su, 0.5, 0.0034, 0.0019, pal=CHAMPAGNE, metal=1.0)
+    cv.chain(9, 0.5, (0.0028, CHAMPAGNE), (0.0034, 0.0019, CHAMPAGNE))
     cv.bead_h(0.5, 1.0 / 36.0, r=0.0012, pal=BEAD, phase=0.5)
     # 端头另有小星点缀（避开中线带）
-    for _ in range(10):
-        su, sv = float(rng.uniform(0.05, 0.95)), float(rng.uniform(0.19, 0.81))
-        if abs(sv - 0.5) < 0.05:
-            sv += 0.09
-        cv.star(su, sv, float(rng.uniform(0.0010, 0.0016)), rays=4, pal=GOLD_SOFT, metal=1.0)
+    cv.scatter(rng, 10, (0.05, 0.95), (0.19, 0.81), (0.0010, 0.0016), GOLD_SOFT, avoid=(0.5, 0.05, 0.09))
     weave = twill_field(u, v, 86, 98, -1.0, 0.7)
     # 人字暗提花：v 向锯齿线族
-    tri = np.abs(np.mod(u * 8.0, 1.0) - 0.5) * 2.0
-    chev = np.exp(-((((v * 7.0 + tri * 1.8) + 0.35) % 1.0 - 0.5) / 0.085) ** 2)
-    chev += np.exp(-((((v * 7.0 - tri * 1.8 + 0.35) % 1.0) - 0.5) / 0.11) ** 2)
-    chev = np.clip(chev * 0.55, 0.0, 1.0).astype(np.float32)
+    chev = fabric.chevron(u, v, (8.0, 7.0), 1.8, 0.35, 0.085, 0.55, reverse=0.11)
     stars = _star_jacquard(cv, 4, 4, 0.030 * cv.w, 0.018 * cv.w, seed=8, sparkle=50)
     motif = np.clip(chev * 0.75 + stars * 0.55, 0.0, 1.0).astype(np.float32)
     return Overlay(
@@ -830,24 +475,16 @@ def _dress_sky(cv: Canvas, rec: Recipe) -> Overlay:
     if part == "sleeve":
         f = f * (0.36 + 0.64 * v)
     _folds_apply(cv, f, depth=0.12, light=0.085)
-    sheen = (0.5 + 0.5 * np.cos(TAU * (2.1 * u + 0.9 * v + 0.06 * np.sin(TAU * 1.6 * v)))) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.095 * sheen).astype(np.float32))
-    if part in ("top", "sleeve"):
-        for vv in (0.038, 0.056, 0.944, 0.962) if part == "top" else (0.045, 0.94, 0.958):
-            cv.sew_h(vv, col="#F7F2FF", on=0.0022, off=0.0011, w=0.00056)
-        cv.bead_h(0.047 if part == "top" else 0.95, 1.0 / 44.0, r=0.0016, pal=PEARL_LIGHT, metal=0.0)
-    else:
-        for vv in (0.042, 0.952):
-            cv.sew_h(vv, col="#F7F2FF", on=0.0022, off=0.0011, w=0.00056)
+    fabric.cosine_sheen(cv.s, 2.1 * u + 0.9 * v + 0.06 * np.sin(TAU * 1.6 * v), 3, 0.095)
+    runs = {"top": (0.038, 0.056, 0.944, 0.962), "sleeve": (0.045, 0.94, 0.958)}
+    bead_rows = {"top": (0.047,), "sleeve": (0.95,)}
+    cv.border(runs.get(part, (0.042, 0.952)), "#F7F2FF", (0.0022, 0.0011, 0.00056),
+              beads=bead_rows.get(part, ()), bead_size=(44, 0.0016), pal=PEARL_LIGHT)
     for su, sv, sr in ((0.30, 0.42, 0.0026), (0.70, 0.66, 0.0021), (0.50, 0.24, 0.0016)):
         cv.star(su, sv, sr, rays=8, pal=SILVER if sr < 0.0022 else GOLD_SOFT, metal=1.0)
-    for _ in range(16):
-        cv.star(float(rng.uniform(0.06, 0.94)), float(rng.uniform(0.1, 0.9)), float(rng.uniform(0.0010, 0.0017)),
-                rays=4, pal=SILVER, metal=1.0)
+    cv.scatter(rng, 16, (0.06, 0.94), (0.1, 0.9), (0.0010, 0.0017), SILVER)
     weave = twill_field(u, v, 104, 128, 1.0, 1.1)
-    net = diamond_net(cv.w, cv.h, 13, 1.1)
-    stars = _star_jacquard(cv, 4, 5, 0.036 * cv.w, 0.020 * cv.w, seed=12, sparkle=80)
-    motif = np.clip(0.50 * net + 0.82 * stars, 0.0, 1.0).astype(np.float32)
+    motif = cv.night_jacquard((13, 1.1), (0.036, 0.020), 12, 80, (0.50, 0.82))
     return Overlay(
         hi=mix_hex(rec.base, "#F4FAFF", 0.70), lo=mix_hex(rec.base, rec.shade, 0.75),
         weave=weave, weave_hi=0.50, weave_lo=0.34,
@@ -864,8 +501,7 @@ def _dress_lilac(cv: Canvas, rec: Recipe) -> Overlay:
     cv.s.tone[:] = np.clip(cv.s.tone + 0.07 * np.clip(-rib, 0.0, 1.0), 0.0, 1.35)
     cv.s.light[:] = np.maximum(cv.s.light, (0.06 * np.clip(rib, 0.0, 1.0)).astype(np.float32))
     if rec.name.lower() == "gm_sleeve_lilac":
-        cv.sew_h(0.035, col="#F5DAB3", on=0.0022, off=0.0011, w=0.00056)
-        cv.sew_h(0.965, col="#F5DAB3", on=0.0022, off=0.0011, w=0.00056)
+        cv.border((0.035, 0.965), "#F5DAB3", (0.0022, 0.0011, 0.00056))
     weave = (0.80 * rib + 0.22 * twill_field(u, v, 60, 74, 1.0, 0.3)).astype(np.float32)
     stars = _star_jacquard(cv, 4, 5, 0.030 * cv.w, 0.017 * cv.w, seed=15, sparkle=40)
     return Overlay(
@@ -875,8 +511,9 @@ def _dress_lilac(cv: Canvas, rec: Recipe) -> Overlay:
     )
 
 
-def _dress_lining(cv: Canvas, rec: Recipe, light: bool = False) -> Overlay:
+def _dress_lining(cv: Canvas, rec: Recipe) -> Overlay:
     """里布：低对比平纹 + 柔褶，不抢主布。"""
+    light = rec.style in {"lilac_lining", "lining_light"}
     u, v = cv.u1, cv.v1
     f = _folds(cv, [(4.4, 0.4, 1.0), (6.9, -0.28, 0.55), (2.6, 0.78, 0.5)])
     _folds_apply(cv, f, depth=0.11, light=0.06)
@@ -885,20 +522,6 @@ def _dress_lining(cv: Canvas, rec: Recipe, light: bool = False) -> Overlay:
         hi=mix_hex(rec.base, "#FFFFFF", 0.42 if light else 0.30), lo=mix_hex(rec.base, rec.shade, 0.78),
         weave=weave, weave_hi=0.36, weave_lo=0.28,
     )
-
-
-def _gather_field(cv: Canvas, rng: np.random.Generator, rings: list[tuple[int, float, float, float]]) -> np.ndarray:
-    """环向聚褶场（u 周期闭合）：rings = [(lobes, width 均值, width 抖动, 幅值)]。"""
-    u = cv.u1
-    out = np.zeros((cv.h, cv.w), dtype=np.float32)
-    for lobes, width, jitter, amp in rings:
-        for i in range(lobes):
-            c = (i + 0.5 + rng.uniform(-0.35, 0.35)) / lobes
-            w = max(0.004, width * (1.0 + rng.uniform(-jitter, jitter)))
-            a = amp * rng.uniform(0.55, 1.0) * (1.0 if rng.random() < 0.6 else -0.7)
-            du = np.mod(u - c + 0.5, 1.0) - 0.5
-            out += np.float32(a) * np.exp(-0.5 * (du / w) ** 2).astype(np.float32)
-    return out
 
 
 def _dress_flounce(cv: Canvas, rec: Recipe) -> Overlay:
@@ -915,14 +538,12 @@ def _dress_flounce(cv: Canvas, rec: Recipe) -> Overlay:
     cv.s.tone[:] = np.clip(cv.s.tone + 0.10 * _smooth(0.90, 1.0, v), 0.0, 1.35)
     cv.s.light[:] = np.maximum(cv.s.light, (0.055 * _smooth(0.955, 1.0, v)).astype(np.float32))
     if under:
-        for vv in (0.872, 0.889):
-            cv.sew_h(vv, col="#F3DAB4", on=0.0022, off=0.0011, w=0.00054)
-        cv.bead_h(0.905, 1.0 / 44.0, r=0.0016, pal=PEARL_LIGHT, metal=0.0)
+        cv.border((0.872, 0.889), "#F3DAB4", (0.0022, 0.0011, 0.00054),
+                  beads=(0.905,), bead_size=(44, 0.0016), pal=PEARL_LIGHT)
         lm, ld, lg = _lace_hem(cv, 0.920, 0.946, 0.040, 12, 0.967, 0.0105, mesh=54)
     else:
-        for vv in (0.842, 0.860):
-            cv.sew_h(vv, col="#F3DAB4", on=0.0023, off=0.0011, w=0.00056)
-        cv.bead_h(0.881, 1.0 / 44.0, r=0.0017, pal=PEARL_LIGHT, metal=0.0)
+        cv.border((0.842, 0.860), "#F3DAB4", (0.0023, 0.0011, 0.00056),
+                  beads=(0.881,), bead_size=(44, 0.0017), pal=PEARL_LIGHT)
         lm, ld, lg = _lace_hem(cv, 0.904, 0.936, 0.050, 9, 0.959, 0.0145, mesh=48)
         for i in range(9):
             cv.star((i + 0.5) / 9.0, 0.983, 0.0015, rays=4, pal=SILVER, metal=1.0)
@@ -946,32 +567,17 @@ def _dress_night_gradient(cv: Canvas, rec: Recipe) -> Overlay:
     rng = np.random.default_rng(cv.seed + 67)
     assert rec.dip is not None
     u, v = cv.u1, cv.v1
-    stops = np.array([rgb(c) for c in rec.dip], dtype=np.float32)
-    tpos = np.array([0.0, 0.46, 0.77, 1.0], dtype=np.float32)
-    vv = cv.v1[:, 0]
-    grad = np.stack([np.interp(vv, tpos, stops[:, i]) for i in range(3)], axis=1).astype(np.float32)  # (H,3)
-    recolor = grad[:, None, :]
+    recolor = fabric.gradient(cv.v1[:, 0], (0.0, 0.46, 0.77, 1.0), rec.dip)[:, None, :]
     f = _folds(cv, [(5.6, 0.25, 1.0), (8.7, -0.18, 0.55), (3.2, 0.52, 0.5), (11.8, 0.36, 0.24)])
     _folds_apply(cv, f, depth=0.12, light=0.09)
-    band = (0.5 + 0.5 * np.cos(TAU * (2.1 * u + 0.2 * v + 0.05 * np.sin(TAU * 1.9 * v)))) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.10 * band).astype(np.float32))
+    fabric.cosine_sheen(cv.s, 2.1 * u + 0.2 * v + 0.05 * np.sin(TAU * 1.9 * v), 3, 0.10)
     cv.s.light[:] = np.maximum(cv.s.light, (0.085 * _smooth(0.92, 1.0, v)).astype(np.float32))
-    for vv_ in (0.040, 0.058, 0.940, 0.962):
-        cv.sew_h(vv_, col="#F5D9AD", on=0.0023, off=0.00105, w=0.00062)
-    cv.bead_h(0.049, 1.0 / 44.0, r=0.0018, pal=CHAMPAGNE)
-    for uu in (0.012, 0.988):
-        cv.sew_v(uu, col="#F5D9AD", on=0.0023, off=0.00105, w=0.00062)
+    cv.night_border("skirt")
     for su, sv, sr in ((0.32, 0.38, 0.0032), (0.68, 0.60, 0.0026), (0.50, 0.28, 0.0019), (0.42, 0.78, 0.0022)):
         cv.star(su, sv, sr, rays=8, pal=GOLD_SOFT, metal=1.0, rot=0.04)
-    for _ in range(26):
-        su, sv = float(rng.uniform(0.05, 0.95)), float(rng.uniform(0.08, 0.92))
-        sr = float(rng.choice([0.0010, 0.0014, 0.0019, 0.0025], p=[0.42, 0.30, 0.20, 0.08]))
-        cv.star(su, sv, sr, rays=8 if sr > 0.0014 else 4, pal=GOLD_SOFT if rng.random() < 0.55 else SILVER,
-                metal=1.0, rot=float(rng.uniform(-0.3, 0.3)))
+    cv.bright_dust(rng, 26, [0.0010, 0.0014, 0.0019, 0.0025], [0.42, 0.30, 0.20, 0.08], 0.0014, 0.55, 0.3)
     weave = twill_field(u, v, 110, 134, 1.0, 0.9)
-    net = diamond_net(cv.w, cv.h, 12, 1.15)
-    stars = _star_jacquard(cv, 4, 5, 0.042 * cv.w, 0.024 * cv.w, seed=31, sparkle=100)
-    motif = np.clip(0.55 * net + 0.88 * stars, 0.0, 1.0).astype(np.float32)
+    motif = cv.night_jacquard((12, 1.15), (0.042, 0.024), 31, 100, (0.55, 0.88))
     return Overlay(
         hi="#DDD8FF", lo="#1C1848",
         weave=weave, weave_hi=0.46, weave_lo=0.36,
@@ -985,31 +591,16 @@ def _dress_orchid_gradient(cv: Canvas, rec: Recipe) -> Overlay:
     rng = np.random.default_rng(cv.seed + 71)
     assert rec.dip is not None
     u, v = cv.u1, cv.v1
-    stops = np.array([rgb(c) for c in rec.dip], dtype=np.float32)
-    tpos = np.array([0.0, 0.46, 0.77, 1.0], dtype=np.float32)
-    vv = cv.v1[:, 0]
-    grad = np.stack([np.interp(vv, tpos, stops[:, i]) for i in range(3)], axis=1).astype(np.float32)
-    recolor = grad[:, None, :]
+    recolor = fabric.gradient(cv.v1[:, 0], (0.0, 0.46, 0.77, 1.0), rec.dip)[:, None, :]
     f = _folds(cv, [(3.2, 0.8, 1.0), (5.4, -0.4, 0.55), (8.1, 0.3, 0.34)])
     _folds_apply(cv, f, depth=0.12, light=0.09)
-    sheen = (0.5 + 0.5 * np.cos(TAU * (1.9 * v + 0.25 * np.sin(TAU * u * 1.2)))) ** 4
-    cv.s.light[:] = np.maximum(cv.s.light, (0.11 * sheen).astype(np.float32))
-    for vv_ in (0.045, 0.063, 0.937, 0.955):
-        cv.sew_h(vv_, col="#F8DFB6", on=0.0023, off=0.00105, w=0.00060)
+    fabric.cosine_sheen(cv.s, 1.9 * v + 0.25 * np.sin(TAU * u * 1.2), 4, 0.11)
+    cv.border((0.045, 0.063, 0.937, 0.955), "#F8DFB6", (0.0023, 0.00105, 0.00060))
     cv.sew_h(0.50, col="#F3D3A6", on=0.0018, off=0.0050, w=0.00052)
-    for i in range(8):
-        su = (i + 0.5) / 8.0
-        if i % 2 == 0:
-            cv.star(su, 0.5, 0.0026, rays=8, pal=CHAMPAGNE, metal=1.0)
-        else:
-            cv.lozenge(su, 0.5, 0.0032, 0.0018, pal=CHAMPAGNE, metal=1.0)
-    for _ in range(22):
-        cv.star(float(rng.uniform(0.05, 0.95)), float(rng.uniform(0.1, 0.9)), float(rng.uniform(0.0010, 0.0022)),
-                rays=4 if rng.random() < 0.6 else 8, pal=GOLD_SOFT, metal=1.0)
+    cv.chain(8, 0.5, (0.0026, CHAMPAGNE), (0.0032, 0.0018, CHAMPAGNE))
+    cv.scatter(rng, 22, (0.05, 0.95), (0.1, 0.9), (0.0010, 0.0022), GOLD_SOFT, ray_chance=0.6)
     weave = twill_field(u, v, 88, 100, -1.0, 0.2)
-    tri = np.abs(np.mod(u * 8.0, 1.0) - 0.5) * 2.0
-    chev = np.exp(-((((v * 7.0 + tri * 1.8) + 0.35) % 1.0 - 0.5) / 0.085) ** 2)
-    chev = np.clip(chev * 0.42, 0.0, 1.0).astype(np.float32)
+    chev = fabric.chevron(u, v, (8.0, 7.0), 1.8, 0.35, 0.085, 0.42)
     stars = _star_jacquard(cv, 4, 5, 0.032 * cv.w, 0.018 * cv.w, seed=33, sparkle=60)
     motif = np.clip(chev * 0.55 + stars * 0.70, 0.0, 1.0).astype(np.float32)
     return Overlay(
@@ -1066,11 +657,8 @@ def _dress_cuff(cv: Canvas, rec: Recipe) -> Overlay:
     cv.s.tone[:] = np.clip(cv.s.tone + 0.095 * groove + 0.085 * _smooth(0.62, 0.70, v) * (1.0 - _smooth(0.70, 0.78, v)), 0.0, 1.35)
     roll = np.exp(-(((v - 0.14) / 0.045) ** 2)) + 0.55 * np.exp(-(((v - 0.84) / 0.035) ** 2))
     cv.s.light[:] = np.maximum(cv.s.light, (0.085 * ridge + 0.065 * roll).astype(np.float32))
-    for vv in (0.255, 0.290, 0.710, 0.745):
-        cv.sew_h(vv, col="#F6DBB0", on=0.0023, off=0.00105, w=0.00058)
-    for i in range(4):
-        cv.star((i + 0.5) / 4.0, 0.5, 0.0030, rays=8, pal=CHAMPAGNE, metal=1.0)
-        cv.lozenge((i + 1.0) / 4.0, 0.5, 0.0030, 0.0017, pal=CHAMPAGNE, metal=1.0)
+    cv.border((0.255, 0.290, 0.710, 0.745), "#F6DBB0", (0.0023, 0.00105, 0.00058))
+    cv.chain(4, 0.5, (0.0030, CHAMPAGNE), (0.0030, 0.0017, CHAMPAGNE), interleave=True)
     cv.bead_h(0.5, 1.0 / 32.0, r=0.0013, pal=BEAD, phase=0.25)
     return Overlay(
         hi="#FFFFFF", lo=mix_hex(rec.base, rec.shade, 0.86),
@@ -1090,15 +678,12 @@ def _dress_leather(cv: Canvas, rec: Recipe) -> Overlay:
     lus = np.exp(-(((v - 0.62) / 0.25) ** 2)) * (0.65 + 0.35 * np.cos(TAU * (1.5 * u + 0.2)))
     cv.s.light[:] = np.maximum(cv.s.light, (0.065 * lus).astype(np.float32))
     cv.s.tone[:] = np.clip(cv.s.tone + 0.11 * _smooth(0.10, 0.0, v) + 0.05 * _smooth(0.94, 1.0, v), 0.0, 1.35)
-    for vv in (0.946, 0.964):
-        cv.sew_h(vv, col="#E8C79B", on=0.0022, off=0.00105, w=0.00056)
-    cv.bead_h(0.955, 1.0 / 40.0, r=0.0014, pal=CHAMPAGNE, metal=1.0)
+    cv.border((0.946, 0.964), "#E8C79B", (0.0022, 0.00105, 0.00056),
+              beads=(0.955,), bead_size=(40, 0.0014), pal=CHAMPAGNE)
     cv.star(0.5, 0.50, 0.0020, rays=8, pal=SILVER, metal=1.0)
     cv.star(0.28, 0.34, 0.0015, rays=4, pal=GOLD_SOFT, metal=1.0)
     cv.star(0.72, 0.72, 0.0015, rays=4, pal=GOLD_SOFT, metal=1.0)
-    net = diamond_net(cv.w, cv.h, 16, 0.9)
-    stars = _star_jacquard(cv, 4, 5, 0.026 * cv.w, 0.015 * cv.w, seed=41, sparkle=40)
-    motif = np.clip(0.38 * net + 0.62 * stars, 0.0, 1.0).astype(np.float32)
+    motif = cv.night_jacquard((16, 0.9), (0.026, 0.015), 41, 40, (0.38, 0.62))
     return Overlay(
         hi=mix_hex(rec.base, "#B6AEFF", 0.64), lo=mix_hex(rec.base, rec.shade, 0.85),
         weave=weave, weave_hi=0.36, weave_lo=0.34,
@@ -1112,25 +697,14 @@ def _dress_strap(cv: Canvas, rec: Recipe) -> Overlay:
     u, v = cv.u1, cv.v1
     f = _folds(cv, [(2.4, 0.9, 0.8), (5.0, -0.35, 0.45)])
     _folds_apply(cv, f, depth=0.10, light=0.075)
-    sheen = (0.5 + 0.5 * np.cos(TAU * (2.9 * u + 0.35 * np.sin(TAU * (v + 0.15)))) ) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.10 * sheen).astype(np.float32))
+    fabric.cosine_sheen(cv.s, 2.9 * u + 0.35 * np.sin(TAU * (v + 0.15)), 3, 0.10)
     cv.s.tone[:] = np.clip(cv.s.tone + 0.09 * _smooth(0.13, 0.0, v) + 0.09 * _smooth(0.87, 1.0, v), 0.0, 1.35)
     cv.cord_h(0.055, w=0.0020, pal=CHAMPAGNE)
     cv.cord_h(0.945, w=0.0020, pal=CHAMPAGNE)
-    for vv in (0.125, 0.155, 0.845, 0.875):
-        cv.sew_h(vv, col="#F8DFB6", on=0.0023, off=0.00105, w=0.00058)
-    for i in range(11):
-        su = (i + 0.5) / 11.0
-        if i % 2 == 0:
-            cv.star(su, 0.5, 0.0026, rays=8, pal=CHAMPAGNE, metal=1.0)
-        else:
-            cv.lozenge(su, 0.5, 0.0030, 0.0017, pal=GOLD_SOFT, metal=1.0)
+    cv.border((0.125, 0.155, 0.845, 0.875), "#F8DFB6", (0.0023, 0.00105, 0.00058))
+    cv.chain(11, 0.5, (0.0026, CHAMPAGNE), (0.0030, 0.0017, GOLD_SOFT))
     cv.bead_h(0.5, 1.0 / 44.0, r=0.0012, pal=BEAD, phase=0.5)
-    for _ in range(10):
-        su, sv = float(rng.uniform(0.04, 0.96)), float(rng.uniform(0.2, 0.8))
-        if abs(sv - 0.5) < 0.07:
-            sv += 0.12
-        cv.star(su, sv, float(rng.uniform(0.0010, 0.0015)), rays=4, pal=SILVER, metal=1.0)
+    cv.scatter(rng, 10, (0.04, 0.96), (0.2, 0.8), (0.0010, 0.0015), SILVER, avoid=(0.5, 0.07, 0.12))
     weave = twill_field(u, v, 72, 84, -1.0, 0.6)
     stars = _star_jacquard(cv, 4, 4, 0.028 * cv.w, 0.016 * cv.w, seed=14, sparkle=40)
     return Overlay(
@@ -1164,7 +738,7 @@ def _dress_opal(cv: Canvas, rec: Recipe) -> Overlay:
     # 微闪尘与上下沿高光
     cv.s.light[:] = np.maximum(cv.s.light, (0.07 * _smooth(0.90, 1.0, v)).astype(np.float32))
     cv.s.tone[:] = np.clip(cv.s.tone + 0.10 * _smooth(0.10, 0.0, v), 0.0, 1.35)
-    spe = _speck_mask(cv, rng, 120, 0.0006, 0.0015, rays=4)
+    spe = cv.dust(rng, 120, (0.0006, 0.0015), rays=4, v_bounds=(0.02, 0.98), rotation=(-0.3, 0.3))
     glow = np.clip(0.55 * streak + 0.9 * spe, 0.0, 1.0).astype(np.float32)
     fine = _pixel_noise(rng, cv.h, cv.w, max(0.8, cv.w / 1500.0))
     return Overlay(recolor=recolor, glow=glow, glow_col="#FFFFFF", glow_amt=0.30,
@@ -1177,18 +751,13 @@ def _dress_satin_plain(cv: Canvas, rec: Recipe) -> Overlay:
     u, v = cv.u1, cv.v1
     f = _folds(cv, [(3.6, 0.5, 1.0), (6.4, -0.3, 0.55), (2.7, 0.9, 0.5), (9.7, 0.3, 0.24)])
     _folds_apply(cv, f, depth=0.12, light=0.08)
-    sheen = (0.5 + 0.5 * np.cos(TAU * (2.4 * v + 0.3 * np.sin(TAU * (u * 1.3 + 0.2))))) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.10 * sheen).astype(np.float32))
+    fabric.cosine_sheen(cv.s, 2.4 * v + 0.3 * np.sin(TAU * (u * 1.3 + 0.2)), 3, 0.10)
     for su, sv, sr in ((0.28, 0.40, 0.0024), (0.72, 0.62, 0.0019), (0.50, 0.26, 0.0015)):
         cv.star(su, sv, sr, rays=8, pal=GOLD_SOFT if sr > 0.002 else SILVER, metal=1.0,
                 rot=float(rng.uniform(-0.25, 0.25)))
-    for _ in range(12):
-        cv.star(float(rng.uniform(0.06, 0.94)), float(rng.uniform(0.1, 0.9)), float(rng.uniform(0.0010, 0.0016)),
-                rays=4, pal=SILVER if rng.random() < 0.6 else GOLD_SOFT, metal=1.0)
+    cv.scatter(rng, 12, (0.06, 0.94), (0.1, 0.9), (0.0010, 0.0016), SILVER, second=(0.6, GOLD_SOFT))
     weave = twill_field(u, v, 96, 118, 1.0, 0.5)
-    net = diamond_net(cv.w, cv.h, 13, 1.05)
-    stars = _star_jacquard(cv, 4, 5, 0.036 * cv.w, 0.020 * cv.w, seed=45, sparkle=70)
-    motif = np.clip(0.50 * net + 0.82 * stars, 0.0, 1.0).astype(np.float32)
+    motif = cv.night_jacquard((13, 1.05), (0.036, 0.020), 45, 70, (0.50, 0.82))
     return Overlay(
         hi=mix_hex(rec.base, "#C7C0FF", 0.60), lo=mix_hex(rec.base, rec.shade, 0.78),
         weave=weave, weave_hi=0.52, weave_lo=0.36,
@@ -1200,10 +769,9 @@ def _dress_welt(cv: Canvas, rec: Recipe) -> Overlay:
     """玫粉沿条：横向缎光、细斜纹、星尘微闪。"""
     rng = np.random.default_rng(cv.seed + 131)
     u, v = cv.u1, cv.v1
-    sheen = (0.5 + 0.5 * np.cos(TAU * (2.4 * v + 0.3 * np.sin(TAU * u * 1.5)))) ** 3
-    cv.s.light[:] = np.maximum(cv.s.light, (0.11 * sheen).astype(np.float32))
+    fabric.cosine_sheen(cv.s, 2.4 * v + 0.3 * np.sin(TAU * u * 1.5), 3, 0.11)
     weave = twill_field(u, v, 68, 78, 1.0, 0.4)
-    spe = _speck_mask(cv, rng, 60, 0.0007, 0.0014, rays=4)
+    spe = cv.dust(rng, 60, (0.0007, 0.0014), rays=4, v_bounds=(0.02, 0.98), rotation=(-0.3, 0.3))
     return Overlay(
         hi="#FFF2FB", lo=mix_hex(rec.base, rec.shade, 0.8),
         weave=weave, weave_hi=0.45, weave_lo=0.32,
@@ -1211,20 +779,16 @@ def _dress_welt(cv: Canvas, rec: Recipe) -> Overlay:
     )
 
 
-def _dress_lilac_lining(cv: Canvas, rec: Recipe) -> Overlay:
-    """裙里/衬裙里布：淡紫平纹 + 柔褶。"""
-    return _dress_lining(cv, rec, light=True)
-
-
 DRESSERS: Final[dict[str, Any]] = {
     "midnight": _dress_midnight, "ivory": _dress_ivory, "orchid": _dress_orchid, "sky": _dress_sky,
-    "lilac": _dress_lilac, "lining_dark": lambda cv, rec: _dress_lining(cv, rec, light=False),
-    "lilac_lining": _dress_lilac_lining, "lining_light": lambda cv, rec: _dress_lining(cv, rec, light=True),
+    "lilac": _dress_lilac, "lining_dark": _dress_lining,
+    "lilac_lining": _dress_lining, "lining_light": _dress_lining,
     "flounce": _dress_flounce, "flounce_under": _dress_flounce,
     "night_gradient": _dress_night_gradient, "orchid_gradient": _dress_orchid_gradient,
     "knit": _dress_knit, "cuff": _dress_cuff, "leather": _dress_leather, "strap": _dress_strap,
     "opal": _dress_opal, "welt": _dress_welt, "satin_plain": _dress_satin_plain,
 }
+DEFAULT_SIZES: Final[dict[str, int]] = dict.fromkeys(DRESSERS, 2048)
 
 
 # ---------------------------------------------------------------------------------------- 着色合成与落盘
@@ -1250,84 +814,14 @@ def _ramps(rec: Recipe) -> tuple[list[tuple[float, str]], list[tuple[float, str]
     return lit, shd
 
 
-def _apply_overlay(cs: np.ndarray, cv: Canvas, ov: Overlay, rec: Recipe, strength: float = 1.0) -> np.ndarray:
-    """把基布织纹/提花/渐变叠加到 Sheet.paint 的颜色图上（只动布料像素）。"""
-    s = cv.s
-    cs = np.asarray(cs, dtype=np.float32).copy()
-    cm = np.clip(1.0 - s.a, 0.0, 1.0).astype(np.float32)
-    cm3 = cm[..., None]
-    basis: np.ndarray = rgb(rec.base).reshape(1, 1, 3)
-    if ov.recolor is not None:
-        rc = np.asarray(ov.recolor, dtype=np.float32)
-        if rc.ndim == 2:
-            rc = rc[:, None, :]
-        ref = rgb(rec.base if rec.dip is None else rec.dip[1]).reshape(1, 1, 3)
-        ratio = np.clip(cs / np.maximum(ref, 0.05), 0.25, 1.50).astype(np.float32)
-        new = np.clip(rc * ratio, 0.0, 1.0).astype(np.float32)
-        cs = cs * (1.0 - cm3) + new * cm3
-        basis = rc if (rc.shape[0] == cs.shape[0] and rc.shape[1] == cs.shape[1]) else np.broadcast_to(rc, cs.shape).astype(np.float32)
-        del new, ratio
-    rel = np.clip(cs / np.maximum(basis, 0.05), 0.30, 1.35).astype(np.float32)
-    if ov.weave is not None:
-        w = ov.weave
-        if ov.hi is not None and ov.weave_hi > 0:
-            coef = (np.clip(w, 0.0, 1.0) * np.float32(ov.weave_hi * strength)).astype(np.float32)[..., None] * rel * cm3
-            cs += (rgb(ov.hi).reshape(1, 1, 3) - basis) * coef
-            del coef
-        if ov.lo is not None and ov.weave_lo > 0:
-            coef = (np.clip(-w, 0.0, 1.0) * np.float32(ov.weave_lo * strength)).astype(np.float32)[..., None] * rel * cm3
-            cs += (rgb(ov.lo).reshape(1, 1, 3) - basis) * coef
-            del coef
-    if ov.motif is not None and ov.motif_amp > 0:
-        col = rgb(ov.motif_hi or ov.hi or rec.highlight).reshape(1, 1, 3)
-        coef = (ov.motif * np.float32(ov.motif_amp * strength)).astype(np.float32)[..., None] * rel * cm3
-        cs += (col - basis) * coef
-        del coef
-    if ov.dark is not None and ov.dark_amt > 0:
-        factor = 1.0 - np.clip(ov.dark_amt * strength * ov.dark * cm, 0.0, 0.7)
-        cs *= factor[..., None].astype(np.float32)
-    if ov.shadow is not None and ov.shadow_amt > 0:
-        k = np.clip(ov.shadow * np.float32(ov.shadow_amt * strength) * cm, 0.0, 0.9)
-        cs += (rgb(ov.shadow_col).reshape(1, 1, 3) - cs) * k[..., None].astype(np.float32)
-    if ov.glow is not None and ov.glow_amt > 0:
-        cs += rgb(ov.glow_col).reshape(1, 1, 3) * (ov.glow * np.float32(ov.glow_amt * strength) * cm).astype(np.float32)[..., None]
-    np.clip(cs, 0.0, 1.0, out=cs)
-    return cs
-
-
-def _calibrate(cs: np.ndarray, mask: np.ndarray, target_hex: str, tol: float = 0.075) -> tuple[np.ndarray, tuple[float, float, float]]:
-    target = rgb(target_hex)
-    # 给最亮处留 3.5% 余量：白布的亮部一旦贴顶 1.0，褶皱与织纹就被裁平了。
-    headroom = min(1.0, 0.965 / max(float(target.max()), 1e-6))
-    tgt = target * headroom
-    w = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
-    luma = cs @ w
-    m = mask if bool(mask.any()) else np.ones_like(mask, dtype=bool)
-    tl = float(tgt @ w)
-    lo, hi = 1.0 - tol, 1.0 + tol
-    for _ in range(14):
-        mid = 0.5 * (lo + hi)
-        val = float(np.clip(luma[m] * mid, 0.0, 1.0).mean())
-        if val < tl:
-            lo = mid
-        else:
-            hi = mid
-    gain = np.float32(0.5 * (lo + hi))
-    mean_before = cs[m].mean(0)
-    cs *= gain
-    np.clip(cs, 0.0, 1.0, out=cs)
-    return np.array([gain, gain, gain], dtype=np.float32), (float(mean_before[0]), float(mean_before[1]), float(mean_before[2]))
-
-
-# 贴图缓存版本：只在改动画法/配方语义时手动递增；不把整个源文件字节加进缓存键，
-# 否则文档/无关编辑会让预热的缓存全部失效（集成构建会现场重画）。
+# 配方、引擎以及本文件中的布局/色板都决定输出，不借上一次构建的旧图。
 TEX_VERSION: Final[str] = "pv6-tex-08"
 
 
 def engine_hash() -> str:
     h = hashlib.md5()
     h.update(TEX_VERSION.encode("ascii"))
-    h.update(Path(stitch.__file__).read_bytes())
+    h.update(stitch.sources(__file__, fabric.__file__, stitch.__file__).encode("utf-8"))
     return h.hexdigest()[:10]
 
 
@@ -1344,8 +838,7 @@ def paint_recipe(rec: Recipe, out_dir: str | Path | None = None, force: bool = F
     """生成（或复用缓存）一件配方的三张图并返回元数据。缓存键含配方与引擎源码哈希。"""
     out = Path(out_dir) if out_dir is not None else TEX_DIR
     out.mkdir(parents=True, exist_ok=True)
-    import dataclasses
-    meta = dataclasses.asdict(rec)
+    meta = asdict(rec)
     meta["extra"] = [[k, v] for k, v in rec.extra]
     key = hashlib.md5((json.dumps(meta, sort_keys=True, ensure_ascii=False, default=str) + engine_hash()).encode("utf-8")).hexdigest()[:12]
     stem = f"pv6_{_safe(rec.name)}_{key}"
@@ -1371,16 +864,16 @@ def paint_recipe(rec: Recipe, out_dir: str | Path | None = None, force: bool = F
     ink = rec.ink if rec.dip is None else mix_hex(rec.dip[0], "#0C0A1E", 0.4)
     sew_shd = (0.70, 0.60, 0.70) if hex_luma(rec.base) < 0.5 else (0.82, 0.76, 0.84)
     cs_lit = s.paint(lit_ramp, light_lit, ink, ao=0.58, cast=0.42, sewn=0.78)
-    cs_lit = _apply_overlay(cs_lit, cv, ov, rec, 1.0)
+    reference = rec.base if rec.dip is None else rec.dip[1]
+    cs_lit = ov.apply(cs_lit, s.a, rec.base, reference, rec.highlight, 1.0)
     cs_shd = s.paint(shd_ramp, light_shd, ink, shade=sew_shd, ao=0.50, cast=0.22, sewn=0.78)
-    cs_shd = _apply_overlay(cs_shd, cv, ov, rec, 0.72)
+    cs_shd = ov.apply(cs_shd, s.a, rec.base, reference, rec.highlight, 0.72)
     cloth_mask = (s.a < 0.35) & (s.me < 0.35)
     gains = {"lit": [1.0, 1.0, 1.0], "shd": [1.0, 1.0, 1.0]}
     if ov.recolor is None:
-        g, _ = _calibrate(cs_lit, cloth_mask, rec.base)
-        gains["lit"] = [float(v) for v in g]
-        g2, _ = _calibrate(cs_shd, cloth_mask, mix_hex(rec.base, rec.shade, 0.86), tol=0.10)
-        gains["shd"] = [float(v) for v in g2]
+        gains["lit"] = fabric.balance(cs_lit, cloth_mask, rec.base, ceiling=0.965, tolerance=0.075, steps=14)
+        gains["shd"] = fabric.balance(cs_shd, cloth_mask, mix_hex(rec.base, rec.shade, 0.86),
+                                      ceiling=0.965, tolerance=0.10, steps=14)
     alpha = np.clip(1.0 - s.me * s.a, 0.0, 1.0).astype(np.float32)
     stitch.save_rgb(str(lit_p), cs_lit, alpha)
     stitch.save_rgb(str(shd_p), cs_shd, alpha)

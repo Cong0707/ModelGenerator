@@ -10,7 +10,8 @@ if NATIVE:
     import os
     from typing import Final, NamedTuple
 
-    from common import costume_fx, stitch, toon
+    from common import costume_fx, fabric_paint as fabric, stitch, toon
+    from common.fabric_paint import lerp
     from common.stitch import GOLDW, SILK
     from common import top_tex
     from common.top_geo import TAU, Folds, Groove, Torso
@@ -61,60 +62,21 @@ if NATIVE:
         p = top_tex.Paint("frill", 2560, 768, 0.080, 0.0333, wrap=True, seed=6, mx=g, my=0.85)
         r = np.random.default_rng(6)
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
         p.down(0.62, 0.0040)
+        tucks = [(-0.0072, 0.0085), (-0.0040, 0.0125), (0.0046, 0.0110), (0.0076, 0.0070), (0.0100, 0.0048)]
         for k in range(4):
-            x = (k + 0.5) * 0.020 + j(0.0004)
-            ls = 0.0235 + j(0.0022)
+            x = (k + 0.5) * 0.020 + 0.0004 * r.normal()
+            ls = 0.0235 + 0.0022 * r.normal()
             sd = 1 if k % 2 else -1
-            p.fold(
-                p=[(x, -0.001), (x + j(0.0003), 0.008), (x + sd * 0.0006, 0.016), (x + sd * 0.0011, ls)],
-                w=0.0052 * g,
-                side=sd,
-                amp=0.98,
-                grow=0.42,
-                die=0.70,
-                crease=1.0,
-                start=0.001,
-            )
-            p.fold(
-                p=[(x - sd * 0.0008, -0.001), (x - sd * 0.0014, 0.008), (x - sd * 0.0020, 0.0165)],
-                w=0.0036 * g,
-                side=-sd,
-                amp=0.72,
-                grow=0.4,
-                die=0.9,
-                crease=0.3,
-                start=0.001,
-            )
-            for o, item in ((-0.0072, 0.0085), (-0.0040, 0.0125), (0.0046, 0.0110), (0.0076, 0.0070), (0.0100, 0.0048)):
-                sg = 1 if r.random() < 0.5 else -1
-                p.fold(
-                    p=[
-                        (x + o + j(0.0003), -0.001),
-                        (x + o * 0.95, item * 0.5),
-                        (x + o * 0.92 + j(0.0004), item * (1 + j(0.12))),
-                    ],
-                    w=0.0016 * g,
-                    side=sg,
-                    amp=0.62 + j(0.08),
-                    grow=0.5,
-                    die=0.9,
-                    crease=0.8,
-                    start=0.001,
-                )
-            p.fold(
-                p=[(x + 0.0088 + j(0.0008), 0.0343), (x + 0.0092, 0.029), (x + 0.0086, 0.0235 + j(0.0015))],
-                w=0.0022 * g,
-                side=-sd,
-                amp=0.40,
-                grow=1.4,
-                die=1.0,
-                crease=0.5,
-                start=0.001,
-            )
+            main = [(x, -0.001), (x + 0.0003 * r.normal(), 0.008), (x + sd * 0.0006, 0.016), (x + sd * 0.0011, ls)]
+            echo = [(x - sd * 0.0008, -0.001), (x - sd * 0.0014, 0.008), (x - sd * 0.0020, 0.0165)]
+            p.fold(main, 0.0052 * g, sd, 0.98, grow=0.42, die=0.70, crease=1.0, start=0.001)
+            p.fold(echo, 0.0036 * g, -sd, 0.72, grow=0.4, die=0.9, crease=0.3, start=0.001)
+            fabric.pinches(p, r, x, tucks, head=-0.001, drift=(0.95, 0.92), jitter=(0.0003, 0, 0.0004),
+                           stretch=0.12, width=0.0016 * g, amplitude=(0.62, 0.08), grow=0.5, die=0.9, crease=0.8, start=0.001)
+            rim = [(x + 0.0088 + 0.0008 * r.normal(), 0.0343), (x + 0.0092, 0.029),
+                   (x + 0.0086, 0.0235 + 0.0015 * r.normal())]
+            p.fold(rim, 0.0022 * g, -sd, 0.40, grow=1.4, die=1.0, crease=0.5, start=0.001)
         p.gleam([Gleam((k * 0.020 + 0.0006) * g, 0.0036 * g, 0.55, 0.005, 0.030, 0.0005) for k in range(5)])
         p.hem(0.0024)
         return top_tex.mat("top_frill", p, IVK)
@@ -126,64 +88,22 @@ if NATIVE:
         p = top_tex.Paint("flute", 2560, 896, 0.080, 0.040, wrap=True, seed=16, mx=g, my=0.75)
         r = np.random.default_rng(16)
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
         p.down(0.74, 0.0052)
+        tucks = [(0.0080, 0.0115), (0.0104, 0.0150), (0.0128, 0.0090)]
         for k in range(4):
-            x = (k + 0.5) * 0.020 + j(0.0004)
+            x = (k + 0.5) * 0.020 + 0.0004 * r.normal()
             sd = 1 if k % 2 else -1
-            p.fold(
-                p=[
-                    (x - sd * 0.0018, -0.001),
-                    (x - sd * 0.0014, 0.012),
-                    (x - sd * 0.0006, 0.024),
-                    (x + sd * 0.0004, 0.0370 + j(0.0015)),
-                ],
-                w=0.0064 * g,
-                side=sd,
-                amp=1.0,
-                grow=0.60,
-                die=0.62,
-                crease=1.0,
-                start=0.001,
-            )
-            p.fold(
-                p=[(x + sd * 0.0030, -0.001), (x + sd * 0.0036, 0.010), (x + sd * 0.0050, 0.022 + j(0.002))],
-                w=0.0040 * g,
-                side=sd,
-                amp=0.72,
-                grow=0.5,
-                die=0.9,
-                crease=0.65,
-                start=0.001,
-            )
-            p.fold(
-                p=[(x - sd * 0.0052, -0.001), (x - sd * 0.0056, 0.009), (x - sd * 0.0068, 0.0185 + j(0.002))],
-                w=0.0038 * g,
-                side=-sd,
-                amp=0.62,
-                grow=0.5,
-                die=0.9,
-                crease=0.5,
-                start=0.001,
-            )
-            for o, item in ((0.0080, 0.0115), (0.0104, 0.0150), (0.0128, 0.0090)):
-                sg = 1 if r.random() < 0.5 else -1
-                p.fold(
-                    p=[
-                        (x + o + j(0.0003), -0.001),
-                        (x + o + j(0.0002), item * 0.5),
-                        (x + o + j(0.0005), item * (1 + j(0.1))),
-                    ],
-                    w=0.0017 * g,
-                    side=sg,
-                    amp=0.55,
-                    grow=0.5,
-                    die=0.9,
-                    crease=0.75,
-                    start=0.001,
-                )
+            main = [(x - sd * 0.0018, -0.001), (x - sd * 0.0014, 0.012), (x - sd * 0.0006, 0.024),
+                    (x + sd * 0.0004, 0.0370 + 0.0015 * r.normal())]
+            p.fold(main, 0.0064 * g, sd, 1.0, grow=0.60, die=0.62, crease=1.0, start=0.001)
+            for sign, a, b, c, v, length, w, amp, crease in (
+                (sd, 0.0030, 0.0036, 0.0050, 0.010, 0.022, 0.0040, 0.72, 0.65),
+                (-sd, 0.0052, 0.0056, 0.0068, 0.009, 0.0185, 0.0038, 0.62, 0.50),
+            ):
+                path = [(x + sign * a, -0.001), (x + sign * b, v), (x + sign * c, length + 0.002 * r.normal())]
+                p.fold(path, w * g, sign, amp, grow=0.5, die=0.9, crease=crease, start=0.001)
+            fabric.pinches(p, r, x, tucks, head=-0.001, drift=(1, 1), jitter=(0.0003, 0.0002, 0.0005),
+                           stretch=0.10, width=0.0017 * g, amplitude=(0.55, 0), grow=0.5, die=0.9, crease=0.75, start=0.001)
         p.gleam([Gleam((k * 0.020 - 0.0004) * g, 0.0040 * g, 0.50, 0.008, 0.032, 0.0005) for k in range(5)])
         p.hem(0.0026)
         return top_tex.mat("top_flute", p, IVK)
@@ -198,24 +118,13 @@ if NATIVE:
                 Gleam(0.062 * 0.74, 0.0060, 0.30, 0.012, 0.12, 0.0025),
             ]
         )
-        for x, x1, item, w, sd, a in (
-            (0.22, 0.16, 0.62, 0.0070, 1, 0.85),
-            (0.52, 0.50, 0.80, 0.0085, -1, 0.75),
-            (0.80, 0.76, 0.55, 0.0060, 1, 0.80),
-            (0.38, 0.36, 0.34, 0.0040, -1, 0.6),
-            (0.66, 0.63, 0.40, 0.0040, 1, 0.6),
-        ):
-            p.fold(
-                p=[(x, -0.01), (x + (x1 - x) * 0.3, item * 0.36), (x1, item)],
-                w=w,
-                side=sd,
-                amp=a,
-                grow=0.35,
-                die=0.9,
-                crease=0.8,
-                lift=1.0,
-                start=0.002,
-            )
+        fabric.fold_rows(p, [
+            (0.22, 0, 0.16, 0.62, 0.0070, 1, 0.85),
+            (0.52, 0, 0.50, 0.80, 0.0085, -1, 0.75),
+            (0.80, 0, 0.76, 0.55, 0.0060, 1, 0.80),
+            (0.38, 0, 0.36, 0.34, 0.0040, -1, 0.6),
+            (0.66, 0, 0.63, 0.40, 0.0040, 1, 0.6),
+        ], [(0.30, 0.36)], start_y=-0.01, grow=0.35, die=0.9, crease=0.8, lift=1.0, start=0.002)
         p.down(0.62, 0.0060)
         p.diaper(0.17, 0.0098)
         p.twill(0.022, 0.0012)
@@ -229,9 +138,6 @@ if NATIVE:
         cx = math.pi * rs
         r = np.random.default_rng(9)
         ts = np.linspace(0.35, 1, 300)
-
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
 
         def at(x: float, z: float, back: bool = False) -> tuple[float, float]:
             th, t = bs.find(x, z, back)
@@ -248,26 +154,9 @@ if NATIVE:
 
         for m in (-1, 1):
             # under the bust
-            p.shade(
-                p=top_tex.smooth(
-                    ps=path(
-                        m,
-                        [
-                            (0.012, 1.286),
-                            (0.034, 1.272),
-                            (0.060, 1.270),
-                            (0.084, 1.280),
-                            (0.080, 1.262),
-                            (0.056, 1.250),
-                            (0.028, 1.252),
-                            (0.012, 1.286),
-                        ],
-                    ),
-                    n=70,
-                ),
-                val=0.34,
-                blur=0.0060,
-            )
+            shadow = [(0.012, 1.286), (0.034, 1.272), (0.060, 1.270), (0.084, 1.280),
+                      (0.080, 1.262), (0.056, 1.250), (0.028, 1.252), (0.012, 1.286)]
+            p.shade(top_tex.smooth(path(m, shadow), n=70), 0.34, 0.0060)
             # pull lines: from the armhole towards the bust, from the bust down to the waist
             for item, w, sd, a in (
                 ([(0.108, 1.352), (0.090, 1.330), (0.070, 1.316)], 0.0080, -m, 0.62),
@@ -289,55 +178,27 @@ if NATIVE:
         p.fold(
             [(0.0, 0.0), (0.0, hs * 0.5), (0.0, hs)], 0.0024, 1, 0.75, grow=1.0, die=0.05, crease=0.9, lift=0.9, lost=2.0
         )
-        p.sew([(-0.0022, 0.0), (-0.0022, hs)])
-        p.sew([(0.0024, 0.0), (0.0024, hs)])  # centre back seam
+        fabric.seams(p, (0.0, hs), (-0.0022, 0.0024), vertical=True)  # centre back seam
         # every groove of the shape gets its crease; it rises from the corset, each its own height
         for k, f in enumerate(fs.it):
             sd = 1 if k % 2 else -1
             ls = f.v0 * r.uniform(0.95, 1.55)
             h: list[float] = np.linspace(-0.005, ls, 6).tolist()
-            lean = j(0.0022)
+            lean = 0.0022 * r.normal()
             way = [up(f.u + f.sl * (a + 0.004), a) for a in h]
-            p.fold(
-                p=[(x + lean * (a / max(ls, 1e-6)) ** 2, y) for (x, y), a in zip(way, h, strict=True)],
-                w=f.w * 1.55,
-                side=sd,
-                amp=r.uniform(0.78, 1.0),
-                grow=0.42,
-                die=0.80,
-                crease=0.95,
-                start=0.001,
-            )
+            curve = [(x + lean * (a / max(ls, 1e-6)) ** 2, y) for (x, y), a in zip(way, h, strict=True)]
+            p.fold(curve, f.w * 1.55, sd, r.uniform(0.78, 1.0), grow=0.42, die=0.80, crease=0.95, start=0.001)
             if k % 2 == 0:
                 u = f.u + f.w * 1.9
                 ls = r.uniform(0.012, 0.026)
-                p.fold(
-                    p=[up(u, -0.004), up(u + j(0.0005), ls * 0.5), up(u + j(0.0015), ls)],
-                    w=0.0034,
-                    side=-sd,
-                    amp=0.62,
-                    grow=0.45,
-                    die=0.9,
-                    crease=0.8,
-                    start=0.001,
-                )
+                fabric.tuck(p, r, u, 0, ls, (0.0005, 0.0015), 0.0034, 0.62, head=-0.004,
+                            project=up, side=-sd, grow=0.45, die=0.9, crease=0.8, start=0.001)
         for k in range(13):
             u = TAU * rs * (k + 0.5 + 0.3 * r.uniform(-1, 1)) / 13 - math.pi * rs
             a, b = r.uniform(0.012, 0.024), r.uniform(0.055, 0.094)
-            p.fold(
-                p=[up(u, a), up(u + j(0.002), lerp(a, b, 0.5)), up(u + j(0.005), b)],
-                w=r.uniform(0.0060, 0.0095),
-                side=1 if k % 2 else -1,
-                amp=r.uniform(0.28, 0.46),
-                grow=0.55,
-                die=0.9,
-                crease=0.35,
-                start=0.12,
-            )
+            fabric.tuck(p, r, u, a, b, (0.002, 0.005), (0.0060, 0.0095), (0.28, 0.46),
+                        project=up, side=1 if k % 2 else -1, grow=0.55, die=0.9, crease=0.35, start=0.12)
         return Painted(top_tex.mat("top_blouse_iv", p, SINGLE), p)
-
-    def lerp(a: float, b: float, t: float) -> float:
-        return a + (b - a) * t
 
     def yoke(uu: F64, r_: F64, d: F64, al: F64, cor: float) -> Painted:
         """shoulder collar: uu round (0..1), rows r_ from the neck to the hem, d true distance from the hem, al arc length
@@ -347,7 +208,7 @@ if NATIVE:
         r = np.random.default_rng(5)
         p.down(0.55, 0.0060)
         for sg in (1, -1):
-            for x, item, w, sd, a in (
+            rows = (
                 (20, 0.42, 0.0060, 1, 0.62),
                 (34, 0.70, 0.0085, -1, 0.70),
                 (50, 0.52, 0.0070, 1, 0.60),
@@ -358,48 +219,17 @@ if NATIVE:
                 (135, 0.74, 0.0080, -1, 0.55),
                 (153, 0.50, 0.0060, 1, 0.55),
                 (168, 0.64, 0.0060, -1, 0.45),
-            ):
-                q = rad(x + 2.5 * r.normal()) * sg / TAU + 0.5
-                b = 0.006 * r.normal()
-                p.fold(
-                    p=[(q, -0.01), (q + b * 0.4, item * 0.45), (q + b, item * (1 + 0.08 * r.normal()))],
-                    w=w,
-                    side=sd * sg,
-                    amp=a,
-                    grow=0.30,
-                    die=0.95,
-                    crease=0.75,
-                    start=0.004,
-                )
-            for x in range(8, 176, 9):
-                q = rad(x + 3 * r.normal()) * sg / TAU + 0.5
-                item = 0.10 + 0.10 * r.random()
-                p.fold(
-                    p=[(q, -0.01), (q, item * 0.5), (q + 0.001 * r.normal(), item)],
-                    w=0.0030,
-                    side=1 if r.random() < 0.5 else -1,
-                    amp=0.60,
-                    grow=0.5,
-                    die=0.9,
-                    crease=0.8,
-                    start=0.002,
-                )
-            # hollow behind the shoulder point
-            p.shade(
-                p=top_tex.smooth(
-                    ps=[
-                        (rad(58) * sg / TAU + 0.5, 0.36),
-                        (rad(76) * sg / TAU + 0.5, 0.46),
-                        (rad(90) * sg / TAU + 0.5, 0.66),
-                        (rad(80) * sg / TAU + 0.5, 0.68),
-                        (rad(66) * sg / TAU + 0.5, 0.55),
-                        (rad(58) * sg / TAU + 0.5, 0.36),
-                    ],
-                    n=40,
-                ),
-                val=0.30,
-                blur=0.0045,
             )
+            long = ((rad(x + 2.5 * r.normal()) * sg / TAU + 0.5, h, w, sd * sg, a) for x, h, w, sd, a in rows)
+            fabric.fan(p, r, long, head=-0.01, pivot=(0.4, 0.45), lean=0.006, stretch=0.08,
+                       grow=0.30, die=0.95, crease=0.75, start=0.004)
+            short = ((rad(x + 3 * r.normal()) * sg / TAU + 0.5, 0.10 + 0.10 * r.random(), 0.0030, None, 0.60)
+                     for x in range(8, 176, 9))
+            fabric.fan(p, r, short, head=-0.01, pivot=(0, 0.5), lean=0.001,
+                       grow=0.5, die=0.9, crease=0.8, start=0.002)
+            # hollow behind the shoulder point
+            hollow = [(58, 0.36), (76, 0.46), (90, 0.66), (80, 0.68), (66, 0.55), (58, 0.36)]
+            p.shade(top_tex.smooth([(rad(x) * sg / TAU + 0.5, t) for x, t in hollow], n=40), 0.30, 0.0045)
         c = (cor - 0.02) / TAU
         p.field(uu, r_, d, al, TRIM, [(0.5 + c, 1.01), (-0.01, 0.5 - c)])
         return Painted(top_tex.mat("top_yoke_iv", p, IVK), p)
@@ -408,7 +238,7 @@ if NATIVE:
         """front collar: every line runs from the brooch outwards"""
         p = top_tex.Paint("bib", 3584, 1280, 1.0, 1.0, mx=float(al[-1] - al[0]), my=0.088, seed=11)
         r = np.random.default_rng(3)
-        for a, item, w, sd, am in (
+        outer = (
             (-0.80, 0.82, 0.0085, -1, 0.72),
             (-0.55, 0.66, 0.0110, 1, 0.82),
             (-0.30, 0.90, 0.0125, -1, 0.88),
@@ -417,20 +247,11 @@ if NATIVE:
             (0.36, 0.92, 0.0125, 1, 0.88),
             (0.60, 0.70, 0.0110, -1, 0.80),
             (0.84, 0.80, 0.0085, 1, 0.70),
-        ):
-            q = 0.5 + 0.5 * a * 0.97
-            b = 0.010 * r.normal()
-            p.fold(
-                p=[(q, -0.02), (q + b * 0.3, item * 0.40), (q + b, item)],
-                w=w,
-                side=sd,
-                amp=am,
-                grow=0.75,
-                die=0.85,
-                crease=0.85,
-                start=0.004,
-            )
-        for a, item, w, sd in (
+        )
+        wide = ((0.5 + 0.5 * a * 0.97, h, w, sd, am) for a, h, w, sd, am in outer)
+        fabric.fan(p, r, wide, head=-0.02, pivot=(0.3, 0.40), lean=0.010,
+                   grow=0.75, die=0.85, crease=0.85, start=0.004)
+        inner = (
             (-0.66, 0.40, 0.0050, 1),
             (-0.42, 0.44, 0.0050, -1),
             (-0.20, 0.36, 0.0045, 1),
@@ -438,29 +259,13 @@ if NATIVE:
             (0.25, 0.42, 0.0050, 1),
             (0.48, 0.46, 0.0050, -1),
             (0.72, 0.38, 0.0050, 1),
-        ):
-            q = 0.5 + 0.5 * a
-            p.fold(
-                p=[(q, -0.02), (q, item * 0.5), (q + 0.004 * r.normal(), item)],
-                w=w,
-                side=sd,
-                amp=0.55,
-                grow=0.9,
-                die=0.9,
-                crease=0.6,
-                start=0.004,
-            )
+        )
+        fine = ((0.5 + 0.5 * a, h, w, sd, 0.55) for a, h, w, sd in inner)
+        fabric.fan(p, r, fine, head=-0.02, pivot=(0, 0.5), lean=0.004,
+                   grow=0.9, die=0.9, crease=0.6, start=0.004)
         for x, item, sd in ((0.16, 0.60, 1), (0.29, 0.52, -1), (0.71, 0.54, 1), (0.86, 0.62, -1)):
-            p.fold(
-                p=[(x, 1.01), (x + 0.004 * sd, 0.86), (x + 0.006 * sd, item + 0.10)],
-                w=0.0055,
-                side=sd,
-                amp=0.45,
-                grow=1.5,
-                die=1.0,
-                crease=0.45,
-                start=0.002,
-            )
+            path = [(x, 1.01), (x + 0.004 * sd, 0.86), (x + 0.006 * sd, item + 0.10)]
+            p.fold(path, 0.0055, sd, 0.45, grow=1.5, die=1.0, crease=0.45, start=0.002)
         p.down(0.60, 0.0070)
         p.field(uu, r_, d, al, TRIM, [(float(uu[k[0]]), float(uu[k[-1]]))])
         return Painted(top_tex.mat("top_bib_iv", p, IVK), p)
@@ -476,84 +281,50 @@ if NATIVE:
             return (rad(g) * rs + c0, v * h)
 
         gs: list[Gleam] = []
+        zones = (
+            (2, 24, 0.52, 0.46),
+            (24, 46, 0.40, 0.62),
+            (46, 68, 0.34, 0.56),
+            (68, 92, 0.42, 0.50),
+            (92, 118, 0.36, 0.42),
+            (118, 170, 0.50, 0.40),
+        )
         for m in (-1, 1):
-            for g0, g1, x, d in (
-                (2, 24, 0.52, 0.46),
-                (24, 46, 0.40, 0.62),
-                (46, 68, 0.34, 0.56),
-                (68, 92, 0.42, 0.50),
-                (92, 118, 0.36, 0.42),
-                (118, 170, 0.50, 0.40),
-            ):
+            for g0, g1, x, d in zones:
                 w = g1 - g0
                 gs.append(Gleam(rad(m * (g0 + w * x)) * rs + c0, rad(w) * rs * 0.20, d, -0.02, h + 0.02, 0.0012))
-                gs.append(
-                    Gleam(
-                        u=rad(m * (g0 + w * (x + 0.30))) * rs + c0,
-                        w=rad(w) * rs * 0.055,
-                        strength=d * 0.62,
-                        v0=h * 0.10,
-                        v1=h * 0.86,
-                        wander=0.0010,
-                    )
-                )
+                gs.append(Gleam(rad(m * (g0 + w * (x + 0.30))) * rs + c0, rad(w) * rs * 0.055,
+                                d * 0.62, h * 0.10, h * 0.86, 0.0010))
         p.gleam(gs)
         p.diaper(0.17, 0.0107)
         p.twill(0.022, 0.0012)
         for m in (-1, 1):
             # creases between the bones; the front stays smooth
-            for g0, g1 in ((24, 46), (46, 68), (68, 92), (92, 118), (118, 170)):
+            for g0, g1, _, _ in zones[1:]:
                 for q in range(3 if g1 - g0 < 30 else 6):
                     v = 0.50 + 0.20 * r.normal()
                     v = min(0.86, max(0.16, v))
                     a, b = sorted(r.uniform(0.12, 0.88, 2))
                     b = max(b, a + 0.30)
                     o = 0.012 * r.normal()
-                    p.fold(
-                        p=[
-                            pt(m * lerp(g0, g1, a), v),
-                            pt(m * lerp(g0, g1, (a + b) / 2), v + o),
-                            pt(m * lerp(g0, g1, b), v + o * 0.4),
-                        ],
-                        w=0.0030,
-                        side=1 if r.random() < 0.5 else -1,
-                        amp=r.uniform(0.30, 0.52),
-                        grow=0.7,
-                        die=0.7,
-                        crease=0.45,
-                        lift=1.0,
-                        start=0.12,
-                    )
+                    arc = [pt(m * lerp(g0, g1, a), v), pt(m * lerp(g0, g1, (a + b) / 2), v + o),
+                           pt(m * lerp(g0, g1, b), v + o * 0.4)]
+                    p.fold(arc, 0.0030, 1 if r.random() < 0.5 else -1, r.uniform(0.30, 0.52),
+                           grow=0.7, die=0.7, crease=0.45, lift=1.0, start=0.12)
             for g in bone:
                 for o, sd in ((-0.0036, -1), (0.0036, 1)):
                     ls = [(x + o, y) for x, y in (pt(m * g, -0.02), pt(m * (g - 0.9), 0.5), pt(m * g, 1.02))]
                     p.fold(ls, 0.0016, sd, 0.95, grow=1.0, die=0.02, crease=1.0, lift=0.9, lost=2.0)
                     p.sew([(x - sd * 0.0011, y) for x, y in ls], col=DIM, on=0.0024, off=0.0010, w=0.00050)
         for sd in (-1, 1):
-            p.fold(
-                p=[pt(sd * 180 - sd * 4.6, -0.02), pt(sd * 180 - sd * 4.6, 1.02)],
-                w=0.0022,
-                side=-sd,
-                amp=0.9,
-                grow=1.0,
-                die=0.02,
-                crease=1.0,
-                lift=0.9,
-                lost=2.0,
-            )
+            guide = [pt(sd * 180 - sd * 4.6, v) for v in (-0.02, 1.02)]
+            p.fold(guide, 0.0022, -sd, 0.9, grow=1.0, die=0.02, crease=1.0, lift=0.9, lost=2.0)
             p.sew([pt(sd * 180 - sd * 6.6, -0.02), pt(sd * 180 - sd * 6.6, 1.02)], col=DIM)
-        for k in range(9):  # laced at the back: silk cord over gold eyelets
-            v = 0.075 + 0.105 * k
-            q = 2.9
-            p.cord([pt(180 - q, v), pt(180 + q, v + 0.080)], 0.0017, BLACK, 0.0)
-            p.cord([pt(-180 + q, v), pt(-180 - q, v + 0.080)], 0.0017, BLACK, 0.0)
-            for sg in (1, -1):
-                x, y = pt(sg * (180 - q - 0.3), v)
-                p.knot(x, y, 0.00165)
+        fabric.cross_lacing(p, pt, [0.075 + 0.105 * k for k in range(9)], axis=180, half=2.9,
+                            rise=0.080, width=0.0017, thread=BLACK, hole=(0.3, 0.00165))
         p.down(0.70, 0.0040)
         p.foot(0.70, 0.0040)
-        for y in (0.0058, h - 0.0058):
-            p.sew([(-0.004, y), (TAU * rs + 0.004, y)], col=DIM)
+        fabric.seams(p, (-0.004, TAU * rs + 0.004), (0.0058, h - 0.0058), col=DIM)
         return Painted(top_tex.mat("top_corset_bk", p, BKK), p)
 
     def puff(fs: Folds, seed: int, side: str, h: float) -> Painted:
@@ -563,140 +334,49 @@ if NATIVE:
         p = top_tex.Paint("puff" + side, 2048, 2048, per, h, wrap=True, seed=seed)
         r = np.random.default_rng(seed + 100)
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
-        def at(f: Groove, v: float) -> tuple[float, float]:
-            return (f.at(v), v * h)
+        def along(f: Groove, stations: list[tuple[float, float]]) -> list[tuple[float, float]]:
+            return [(f.at(v) + offset, v * h) for v, offset in stations]
 
         for k in range(5):
             u = per * (k + 0.5 + 0.25 * r.uniform(-1, 1)) / 5
             v = h * r.uniform(0.50, 0.62)
             ls = r.uniform(0.050, 0.075)
             sg = 1 if k % 2 else -1
-            p.shade(
-                p=top_tex.smooth(
-                    ps=[
-                        (u, v - ls * 0.5),
-                        (u + sg * 0.010, v - ls * 0.1),
-                        (u + sg * 0.013, v + ls * 0.30),
-                        (u + sg * 0.004, v + ls * 0.52),
-                        (u - sg * 0.003, v + ls * 0.10),
-                        (u, v - ls * 0.5),
-                    ],
-                    n=60,
-                ),
-                val=0.24,
-                blur=0.0055,
-            )
+            shade = [(u, v - ls * 0.5), (u + sg * 0.010, v - ls * 0.1), (u + sg * 0.013, v + ls * 0.30),
+                     (u + sg * 0.004, v + ls * 0.52), (u - sg * 0.003, v + ls * 0.10), (u, v - ls * 0.5)]
+            p.shade(top_tex.smooth(shade, n=60), 0.24, 0.0055)
         for k in range(7):  # long folds that sweep down the balloon
             u = per * (k + 0.5 + 0.30 * r.uniform(-1, 1)) / 7
             v0 = h * r.uniform(0.14, 0.30)
             v1 = h * r.uniform(0.58, 0.76)
             b = r.uniform(0.007, 0.015) * (1 if k % 2 else -1)
-            p.fold(
-                p=[(u, v0), (u + b * 0.55, lerp(v0, v1, 0.35)), (u + b, lerp(v0, v1, 0.70)), (u + b * 0.75, v1)],
-                w=r.uniform(0.0085, 0.0135),
-                side=1 if k % 2 else -1,
-                amp=r.uniform(0.42, 0.68),
-                grow=0.45,
-                die=0.85,
-                crease=0.55,
-                start=0.12,
-            )
-        for k, f in enumerate(fs.it):
+            sweep = [(u, v0), (u + b * 0.55, lerp(v0, v1, 0.35)), (u + b, lerp(v0, v1, 0.70)), (u + b * 0.75, v1)]
+            p.fold(sweep, r.uniform(0.0085, 0.0135), 1 if k % 2 else -1, r.uniform(0.42, 0.68),
+                   grow=0.45, die=0.85, crease=0.55, start=0.12)
+        for f in fs.it:
             sd = 1 if r.random() < 0.5 else -1
             hook = sd * r.uniform(0.0035, 0.0060)
             if f.big == 2:
-                p.fold(
-                    p=[
-                        at(f, 0.012),
-                        at(f, 0.12),
-                        at(f, lerp(0.12, f.v0, 0.5)),
-                        (at(f, f.v0)[0] + hook * 0.8, f.v0 * h),
-                    ],
-                    w=f.w * 1.05,
-                    side=sd,
-                    amp=0.80,
-                    grow=0.35,
-                    die=0.85,
-                    crease=0.80,
-                    start=0.003,
-                )
+                lead = [(0.012, 0), (0.12, 0), (lerp(0.12, f.v0, 0.5), 0), (f.v0, hook * 0.8)]
+                p.fold(along(f, lead), f.w * 1.05, sd, 0.80, grow=0.35, die=0.85, crease=0.80, start=0.003)
             elif f.big == 1:
                 a, b = 1.005, f.v0 - 0.030
-
-                def q(t: float) -> float:
-                    return lerp(a, b, t)
-
-                p.fold(
-                    p=[
-                        at(f, a),
-                        at(f, q(0.35)),
-                        at(f, q(0.68)),
-                        (at(f, q(0.90))[0] + hook * 0.45, q(0.90) * h),
-                        (at(f, b)[0] + hook * 1.35, b * h),
-                    ],
-                    w=f.w * 1.10,
-                    side=sd,
-                    amp=1.0,
-                    grow=0.45,
-                    die=0.62,
-                    crease=1.0,
-                    roll=0.0016,
-                    start=0.001,
-                )
-                p.fold(
-                    p=[
-                        (at(f, a)[0] - sd * 0.0042, a * h),
-                        (at(f, q(0.4))[0] - sd * 0.0052, q(0.4) * h),
-                        (at(f, q(0.62))[0] - sd * 0.0070, q(0.62) * h),
-                    ],
-                    w=0.0050,
-                    side=-sd,
-                    amp=0.62,
-                    grow=0.5,
-                    die=0.9,
-                    crease=0.55,
-                    start=0.001,
-                )
+                lead = [(a, 0), (lerp(a, b, 0.35), 0), (lerp(a, b, 0.68), 0),
+                        (lerp(a, b, 0.90), hook * 0.45), (b, hook * 1.35)]
+                p.fold(along(f, lead), f.w * 1.10, sd, 1.0, grow=0.45, die=0.62, crease=1.0, roll=0.0016, start=0.001)
+                echo = [(a, -sd * 0.0042), (lerp(a, b, 0.4), -sd * 0.0052), (lerp(a, b, 0.62), -sd * 0.0070)]
+                p.fold(along(f, echo), 0.0050, -sd, 0.62, grow=0.5, die=0.9, crease=0.55, start=0.001)
             else:
                 b = f.v0 - 0.012
-                p.fold(
-                    p=[at(f, 1.005), at(f, lerp(1.0, b, 0.5)), (at(f, b)[0] + hook * 0.4, b * h)],
-                    w=f.w * 1.15,
-                    side=sd,
-                    amp=0.80,
-                    grow=0.5,
-                    die=0.85,
-                    crease=0.90,
-                    start=0.001,
-                )
+                lead = [(1.005, 0), (lerp(1.0, b, 0.5), 0), (b, hook * 0.4)]
+                p.fold(along(f, lead), f.w * 1.15, sd, 0.80, grow=0.5, die=0.85, crease=0.90, start=0.001)
         for k in range(26):
             u = per * (k + 0.5 + 0.4 * r.uniform(-1, 1)) / 26
-            items = r.uniform(0.006, 0.014)
-            p.fold(
-                p=[(u, h + 0.001), (u + j(0.0004), h - items * 0.5), (u + j(0.0012), h - items)],
-                w=0.0030,
-                side=1 if r.random() < 0.5 else -1,
-                amp=0.75,
-                grow=0.5,
-                die=0.9,
-                crease=0.9,
-                start=0.001,
-            )
-            u += per / 52
-            items = r.uniform(0.005, 0.012)
-            p.fold(
-                p=[(u, -0.001), (u + j(0.0004), items * 0.5), (u + j(0.0010), items)],
-                w=0.0026,
-                side=1 if r.random() < 0.5 else -1,
-                amp=0.65,
-                grow=0.5,
-                die=0.9,
-                crease=0.8,
-                start=0.001,
-            )
+            length = r.uniform(0.006, 0.014)
+            fabric.tuck(p, r, u, h, h - length, (0.0004, 0.0012), 0.0030, 0.75, head=h + 0.001,
+                        middle=h - length * 0.5, grow=0.5, die=0.9, crease=0.9, start=0.001)
+            fabric.tuck(p, r, u + per / 52, 0, r.uniform(0.005, 0.012), (0.0004, 0.0010), 0.0026, 0.65,
+                        head=-0.001, grow=0.5, die=0.9, crease=0.8, start=0.001)
         p.down(0.45, 0.0060)
         p.foot(0.72, 0.0050)
         return Painted(top_tex.mat("top_puff_iv" + side, p, replace(IVK, rim_depth=0.16)), p)
@@ -708,22 +388,11 @@ if NATIVE:
         r = np.random.default_rng(seed)
         cx = per * lace / TAU
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
         for k, f in enumerate(fs.it):
             sd = 1 if k % 2 else -1
             vs = np.linspace(f.v1 - (0.01 if f.v1 < 0.5 else -0.01), f.v0, 5)
-            p.fold(
-                p=[(f.u + f.sl * (v - f.v1) * 0.6 + (0.004 * sd if i == 4 else 0), v * h) for i, v in enumerate(vs)],
-                w=f.w * 1.25,
-                side=sd,
-                amp=0.78,
-                grow=0.4,
-                die=0.85,
-                crease=0.8,
-                start=0.002,
-            )
+            guide = [(f.u + f.sl * (v - f.v1) * 0.6 + (0.004 * sd if i == 4 else 0), v * h) for i, v in enumerate(vs)]
+            p.fold(guide, f.w * 1.25, sd, 0.78, grow=0.4, die=0.85, crease=0.8, start=0.002)
         for v, a, b, am in (
             (0.30, -0.052, -0.020, 0.45),
             (0.47, 0.026, 0.058, 0.42),
@@ -731,45 +400,13 @@ if NATIVE:
             (0.72, 0.022, 0.050, 0.40),
         ):
             # rings where the arm turns
-            p.fold(
-                p=[(cx + a, v * h), (cx + (a + b) / 2, (v + 0.020) * h), (cx + b, (v + 0.004) * h)],
-                w=0.0052,
-                side=1,
-                amp=am,
-                grow=0.6,
-                die=0.9,
-                crease=0.5,
-                start=0.12,
-            )
-        p.shade(
-            p=top_tex.smooth(
-                ps=[
-                    (cx - 0.058, h * 0.10),
-                    (cx - 0.046, h * 0.30),
-                    (cx - 0.050, h * 0.62),
-                    (cx - 0.060, h * 0.70),
-                    (cx - 0.056, h * 0.40),
-                    (cx - 0.058, h * 0.10),
-                ],
-                n=50,
-            ),
-            val=0.30,
-            blur=0.0045,
-        )
-        p.shade(
-            p=top_tex.smooth(
-                ps=[
-                    (cx + 0.036, h * 0.35),
-                    (cx + 0.044, h * 0.55),
-                    (cx + 0.040, h * 0.80),
-                    (cx + 0.032, h * 0.60),
-                    (cx + 0.036, h * 0.35),
-                ],
-                n=50,
-            ),
-            val=0.30,
-            blur=0.0045,
-        )
+            ring = [(cx + a, v * h), (cx + (a + b) / 2, (v + 0.020) * h), (cx + b, (v + 0.004) * h)]
+            p.fold(ring, 0.0052, 1, am, grow=0.6, die=0.9, crease=0.5, start=0.12)
+        for contour in (
+            [(-0.058, 0.10), (-0.046, 0.30), (-0.050, 0.62), (-0.060, 0.70), (-0.056, 0.40), (-0.058, 0.10)],
+            [(0.036, 0.35), (0.044, 0.55), (0.040, 0.80), (0.032, 0.60), (0.036, 0.35)],
+        ):
+            p.shade(top_tex.smooth([(cx + u, h * t) for u, t in contour], n=50), 0.30, 0.0045)
         v = np.linspace(-0.01, 0.60, 24)
         w = np.interp(v, [0, 0.10, 0.50, 0.60], [hw[0] * 0.62, hw[0] * 0.60, hw[-1] * 0.52, 0.0006])
         e = np.stack([cx - w, v * h], 1)
@@ -777,46 +414,17 @@ if NATIVE:
         p.shade(np.concatenate([e, g[::-1]]), 0.72, 0.0008)
         for q, sg in ((e, -1), (g, 1)):
             edge = np.concatenate([q[::4], q[-1:]])
-            p.fold(
-                p=edge,
-                w=0.0034,
-                side=-sg,
-                amp=1.0,
-                grow=1.0,
-                die=0.05,
-                crease=1.0,
-                lift=1.0,
-                lost=2.0,
-                start=0.001,
-            )
+            p.fold(edge, 0.0034, -sg, 1.0, grow=1.0, die=0.05, crease=1.0, lift=1.0, lost=2.0, start=0.001)
             for beside in (0.0022, 0.0042):
                 p.sew(edge + np.array([sg * beside, 0]))
         x = cx + per * 0.5
-        p.fold(
-            p=[(x, 0.0), (x + 0.001, h * 0.5), (x, h)],
-            w=0.0022,
-            side=1,
-            amp=0.65,
-            grow=1.0,
-            die=0.05,
-            crease=0.85,
-            lift=0.8,
-            lost=2.0,
-        )
+        p.fold([(x, 0.0), (x + 0.001, h * 0.5), (x, h)], 0.0022, 1, 0.65,
+               grow=1.0, die=0.05, crease=0.85, lift=0.8, lost=2.0)
         p.sew([(x - 0.0020, 0), (x - 0.0010, h * 0.5), (x - 0.0020, h)])  # seam along the inside of the arm
         for k in range(22):
             u = per * (k + 0.5 + 0.4 * r.uniform(-1, 1)) / 22
-            ls = r.uniform(0.006, 0.013)
-            p.fold(
-                p=[(u, -0.001), (u + j(0.0003), ls * 0.5), (u + j(0.0010), ls)],
-                w=0.0022,
-                side=1 if r.random() < 0.5 else -1,
-                amp=0.62,
-                grow=0.5,
-                die=0.9,
-                crease=0.75,
-                start=0.001,
-            )
+            fabric.tuck(p, r, u, 0, r.uniform(0.006, 0.013), (0.0003, 0.0010), 0.0022, 0.62,
+                        head=-0.001, grow=0.5, die=0.9, crease=0.75, start=0.001)
         p.down(0.40, 0.0060)
         p.sew([(-0.004, h - 0.0055), (per + 0.004, h - 0.0055)])
         p.cord([(-0.004, h - 0.0083), (per + 0.004, h - 0.0083)], 0.0022, GOLDW)
@@ -829,43 +437,15 @@ if NATIVE:
         p = top_tex.Paint("band", 3072, 400, 0.20, 0.025, wrap=True, seed=4)
         r = np.random.default_rng(4)
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
-        x = 0
         p.down(0.62, 0.0026)
         p.foot(0.50, 0.0026)
-        while x < 0.198:
-            sd = 1 if r.random() < 0.5 else -1
-            ls = r.uniform(0.011, 0.0195)
-            p.fold(
-                p=[(x, -0.001), (x + j(0.0003), ls * 0.45), (x + j(0.0007), ls)],
-                w=r.uniform(0.0022, 0.0034),
-                side=sd,
-                amp=r.uniform(0.68, 0.95),
-                grow=0.6,
-                die=0.7,
-                crease=0.95,
-                start=0.001,
-            )
-            x += r.uniform(0.0044, 0.0078)
-        x = 0.0025
-        while x < 0.198:
-            sd = 1 if r.random() < 0.5 else -1
-            ls = r.uniform(0.007, 0.0135)
-            p.fold(
-                p=[(x, 0.026), (x + j(0.0003), 0.026 - ls * 0.5), (x + j(0.0006), 0.026 - ls)],
-                w=r.uniform(0.0020, 0.0030),
-                side=sd,
-                amp=r.uniform(0.55, 0.85),
-                grow=0.6,
-                die=0.8,
-                crease=0.85,
-                start=0.001,
-            )
-            x += r.uniform(0.0050, 0.0085)
-        for y in (0.0042, 0.0060, 0.0205):
-            p.sew([(-0.004, y), (0.204, y)], on=0.0022, off=0.0012, pull=0.22, cross=0.16)
+        fabric.gathered_edge(p, r, (0, 0.198), 0.0, 1, (0.011, 0.0195), (0.0044, 0.0078),
+                             head=-0.001, midpoint=0.45, jitter=(0.0003, 0.0007), width=(0.0022, 0.0034),
+                             amp=(0.68, 0.95), grow=0.6, die=0.7, crease=0.95, start=0.001)
+        fabric.gathered_edge(p, r, (0.0025, 0.198), 0.026, -1, (0.007, 0.0135), (0.0050, 0.0085),
+                             jitter=(0.0003, 0.0006), width=(0.0020, 0.0030), amp=(0.55, 0.85),
+                             grow=0.6, die=0.8, crease=0.85, start=0.001)
+        fabric.seams(p, (-0.004, 0.204), (0.0042, 0.0060, 0.0205), on=0.0022, off=0.0012, pull=0.22, cross=0.16)
         return Painted(top_tex.mat("top_band_iv", p, IVK), p)
 
     def capelet(fd: Folds, gs: F64, q: F64, t: F64, motif: list[tuple[float, float, float]]) -> Painted:
@@ -881,52 +461,21 @@ if NATIVE:
 
         r = np.random.default_rng(12)
 
-        def j(s: float = 1.0) -> float:
-            return s * r.normal()
-
         for k, f in enumerate(fd.it):
             sd = 1 if k % 2 else -1
             v = np.linspace(0.03, min(0.97, f.v0 * r.uniform(0.95, 1.12)), 6)
-            b = j(0.010)
-            # the folds of the shape
-            p.fold(
-                p=[at(f.at(a) + b * (a - 0.03) ** 2, a) for a in v],
-                w=f.w * ux * 1.55,
-                side=sd,
-                amp=r.uniform(0.62, 0.90),
-                grow=0.28,
-                die=0.85,
-                crease=0.80,
-                start=0.003,
-            )
+            b = 0.010 * r.normal()
+            path = [at(f.at(a) + b * (a - 0.03) ** 2, a) for a in v]
+            p.fold(path, f.w * ux * 1.55, sd, r.uniform(0.62, 0.90), grow=0.28, die=0.85, crease=0.80, start=0.003)
         for k in range(9):
             x = (k + 0.5 + 0.3 * r.uniform(-1, 1)) / 9
-            a = r.uniform(0.62, 0.74)
-            # flutes that open at the hem
-            p.fold(
-                p=[at(x, 1.0), at(x + j(0.006), lerp(1, a, 0.5)), at(x + j(0.012), a)],
-                w=r.uniform(0.007, 0.011),
-                side=1 if k % 2 else -1,
-                amp=r.uniform(0.30, 0.46),
-                grow=1.8,
-                die=1.0,
-                crease=0.35,
-                start=0.001,
-            )
+            # Net relief addresses these nine flutes by their position after the long folds.
+            fabric.tuck(p, r, x, 1.0, r.uniform(0.62, 0.74), (0.006, 0.012), (0.007, 0.011), (0.30, 0.46),
+                        project=at, side=1 if k % 2 else -1, grow=1.8, die=1.0, crease=0.35, start=0.001)
         for k in range(34):
             x = (k + 0.5 + 0.4 * r.uniform(-1, 1)) / 34
-            b = r.uniform(0.17, 0.40)
-            # gathers under the seam
-            p.fold(
-                p=[at(x, 0.04), at(x + j(0.002), lerp(0.04, b, 0.5)), at(x + j(0.005), b)],
-                w=r.uniform(0.0030, 0.0050),
-                side=1 if r.random() < 0.5 else -1,
-                amp=r.uniform(0.55, 0.85),
-                grow=0.5,
-                die=0.9,
-                crease=0.85,
-                start=0.004,
-            )
+            fabric.tuck(p, r, x, 0.04, r.uniform(0.17, 0.40), (0.002, 0.005), (0.0030, 0.0050), (0.55, 0.85),
+                        project=at, grow=0.5, die=0.9, crease=0.85, start=0.004)
         v = np.linspace(0, 1, 60)
         y = np.array([at(a, 0.16)[1] for a in v])
         p.shade(np.concatenate([np.stack([v * ux, y], 1), [(ux * 1.02, -0.01), (-0.02 * ux, -0.01)]]), 0.50, 0.0050)
@@ -977,25 +526,15 @@ if NATIVE:
             ]
         p.gleam(gs)
         for m in (-1, 1):
-            for x, x1, item, w, sd, a in (
-                (0.045, 0.012, 0.72, 0.0085, m, 1.0),
-                (0.17, 0.150, 0.66, 0.0052, -m, 0.80),
-                (0.315, 0.330, 0.86, 0.0060, m, 0.85),
-                (0.43, 0.445, 0.70, 0.0042, -m, 0.70),
-                (0.09, 0.078, 0.46, 0.0036, m, 0.7),
-                (0.25, 0.262, 0.40, 0.0036, -m, 0.6),
-            ):
-                p.fold(
-                    p=[(0.5 + m * x, -0.01), (0.5 + m * lerp(x, x1, 0.45), item * 0.42), (0.5 + m * x1, item)],
-                    w=w,
-                    side=sd,
-                    amp=a,
-                    grow=0.75,
-                    die=0.62,
-                    crease=0.95,
-                    lift=1.0,
-                    start=0.002,
-                )
+            fabric.fold_rows(p, [
+                (0.045, 0, 0.012, 0.72, 0.0085, m, 1.0),
+                (0.17, 0, 0.150, 0.66, 0.0052, -m, 0.80),
+                (0.315, 0, 0.330, 0.86, 0.0060, m, 0.85),
+                (0.43, 0, 0.445, 0.70, 0.0042, -m, 0.70),
+                (0.09, 0, 0.078, 0.46, 0.0036, m, 0.7),
+                (0.25, 0, 0.262, 0.40, 0.0036, -m, 0.6),
+            ], [(0.45, 0.42)], axis=0.5, direction=m, start_y=-0.01,
+               grow=0.75, die=0.62, crease=0.95, lift=1.0, start=0.002)
         p.diaper(0.15, 0.0098)
         p.twill(0.022, 0.0012)
         p.down(0.60, 0.0080)

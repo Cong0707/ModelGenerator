@@ -4,7 +4,6 @@ from common.runtime import NATIVE
 if NATIVE:
     from collections.abc import Callable, Sequence
     from dataclasses import dataclass
-    from itertools import pairwise
     import math
     from math import radians as rad
     from typing import Final, Literal, NamedTuple, final, overload
@@ -13,13 +12,12 @@ if NATIVE:
     from common import costume_fx, raise_psd, stitch, toon
     from common.rig import Ctx
     from . import skirt, top_paint, top_shape
-    from common import top_cloth, top_tex
+    from common import cloth_pattern as pattern, cloth_trim, sleeve_cut, top_cloth, top_tex
     from common.design import section
     _BORDER=top_cloth.EmbroideredHem(**section("border"))
     from common.top_geo import (
         TAU,
         Folds,
-        Groove,
         Mesh,
         Points,
         Torso,
@@ -48,9 +46,7 @@ if NATIVE:
         cord,
         crease,
         gathers,
-        hem_rows,
         ink,
-        outward,
         relief,
         ridge,
         sunburst,
@@ -361,13 +357,7 @@ if NATIVE:
         """Returns the front of its cloth without the small folds, for what lies on it"""
         i9, i11 = float(b.t[9]), float(b.t[11])
         # the picture belongs to these rows
-        t0 = np.concatenate(
-            [
-                np.linspace(0.14, 0.50, 9)[:-1],
-                np.linspace(0.50, i9, 14)[:-1],
-                np.linspace(i9, i11 + 0.035, 23),
-            ]
-        )
+        t0 = pattern.stations((.14, .50, i9, i11 + .035), (8, 13, 22))
         # columns: closer over the chest than under the capes, and along the closing
         a = np.linspace(0, math.pi, 2001)
         g = 1 / (1 + 0.45 * ss(1.55, 1.95, a) - 0.30 * ss(2.9, 3.0, a))
@@ -386,40 +376,19 @@ if NATIVE:
         h = b.point(th[:, None], q[None])[..., 2] - (ztop(a) + sink)[:, None] - 0.0034
         edge = np.array([np.interp(0.0, -z, q) for z in h])
         e = 0.0052 / b.length
-        tuck = 6 + 51 + 7  # the row where it begins to turn in
-        tt = np.concatenate(
-            [
-                np.linspace(0.14, 0.42, 7)[:-1, None] * np.ones(nu),
-                np.linspace(0.42, edge - 2.6 * e, 52)[:-1],
-                np.linspace(edge - 2.6 * e, edge - e, 8)[:-1],
-                np.linspace(edge - e, edge + e, 19),
-                np.linspace(edge + e, i11 + 0.035 + 0 * edge, 8)[1:],
-            ]
-        )
+        divisions = (6, 51, 7, 18, 7)
+        tuck = sum(divisions[:3])  # the row where it begins to turn in
+        tt = pattern.stations((.14, .42, edge - 2.6 * e, edge - e, edge + e, i11 + .035), divisions)
         ths = np.broadcast_to(th, tt.shape)
         front = (ths + math.pi) % TAU - math.pi
         ps = b.point(ths, tt)
         n = b.normal(ths, tt)
         h = ps[..., 2] - ztop(front)
         bag = ss(-0.005, 0.011, h) * (1 - 0.85 * ss(0.014, 0.062, h))
-        rng = np.random.default_rng(5)
-        it: list[Groove] = []
-        x = -0.275
-        while x < 0.270:
-            w = rng.uniform(0.0040, 0.0068)
-            ls = rng.uniform(0.022, 0.050)
-            it.append(
-                Groove(
-                    u=x + rng.normal(0, 0.0012),
-                    w=w,
-                    d=rng.uniform(0.0030, 0.0050),
-                    v1=-0.004,
-                    v0=ls,
-                    sl=rng.uniform(-0.10, 0.10),
-                )
-            )
-            x += rng.uniform(0.0125, 0.0210)
-        f = Folds(it, TAU * 0.088)
+        draft = sleeve_cut.GatherDraft(5, TAU * .088)
+        draft.walk(-.275, .270, (.0125, .0210), jitter=.0012, width=(.0040, .0068),
+                   tip=(.022, .050), depth=(.0030, .0050), held=-.004, slant=.10)
+        f = draft.folds
         cloth_, p = top_paint.blouse(b, f, t0, ztop)
         g = f.disp(front * 0.088, h) * ss(-0.012, 0.004, h)
         ps = ps + n * (bag * amp)[..., None]
@@ -560,33 +529,14 @@ if NATIVE:
         # the cloth: rows along the trims, folds and gold lines where they are painted
         th = net(168)
         u = th / TAU + 0.5
-        ds = top_cloth.columns(d2, uu2, u)
-        lo, k = top_cloth.isorows(ds, r, _BORDER.rows[::-1])
-        rs = np.concatenate([np.linspace(0, 1, 13)[:-1, None] * lo[:1], lo])
-        ds = np.stack([np.interp(rs[:, i], r, ds[:, i]) for i in range(len(u))], 1)
+        rs, ds, k = pattern.hem_courses(d2, uu2, r, u, _BORDER.rows, 13, .80)
         ps = form(np.broadcast_to(th, rs.shape), rs)
-        ns = gnorm(ps, True) * -1
         c = (a[4] - 0.02) / TAU
         on = ss(-0.010, 0.004, np.abs(u - 0.5) - c) * (k > 0.99)
-        ring = np.linalg.norm(np.roll(ps, -1, 1) - ps, axis=2).sum(1, keepdims=True) / p.mx
-        f = top_cloth.drape(p, u[None] * np.ones_like(rs), 1 - rs, 0.26, 0.0022, 0.0029, ring)
-        x = ps + ns * (f * (0.25 + 0.75 * ss(0.010, 0.030, ds)) + _BORDER.height_at(ds, on))[..., None]
-        uv = np.stack(
-            [np.append(u, u[0] + 1)[None] * np.ones((len(rs), 1)), 1 - np.concatenate([rs, rs[:, :1]], 1)],
-            -1,
-        )
-        y = top_cloth.Sheet(
-            ps=x,
-            th=0.0020,
-            out=-1,
-            closed=True,
-            uv=uv,
-            rows=[*range(0, 13, 2), 18, 26, len(rs) - 1],
-            cols=2,
-            r=4,
-            top=1,
-            ns=ns,
-        )
+        x, ns, uv = pattern.worked_face(ps, u, rs, ds, p, _BORDER, closed=True, out=-1,
+                                         folds=(.26, .0022, .0029), ease=(.25, .010, .030), on=on)
+        y = top_cloth.Sheet(x, .0020, out=-1, closed=True, uv=uv, rows=[*range(0, 13, 2), 18, 26, len(rs) - 1],
+                            cols=2, r=4, top=1, ns=ns)
         _ = (
             Mesh()
             .add(y.verts, y.faces, y.carried(wbody(ps.reshape(-1, 3))), y.uvs, y.mats)
@@ -641,36 +591,21 @@ if NATIVE:
         cloth_, p = top_paint.bib(u0, r0, d, lengths(ps[-1]), np.arange(2, 75))
         # the cloth: rows along the trims, columns close together at both side edges
         e = np.array([0, 0.004, 0.009, 0.015, 0.023, 0.033, 0.046, 0.062])
-        c = np.concatenate([-1 + e, np.linspace(-0.92, 0.92, 115), 1 - e[::-1]])
+        c = pattern.matched_edges(-1., 1., e, .08, 115)
         u = c * 0.5 + 0.5
-        ds = top_cloth.columns(d, u0, u)
-        lo, _k = top_cloth.isorows(ds, r0, _BORDER.rows[::-1], 0.60)
-        rs = np.concatenate([np.linspace(0, 1, 17)[:-1, None] * lo[:1], lo])
-        ds = np.stack([np.interp(rs[:, i], r0, ds[:, i]) for i in range(len(u))], 1)
+        rs, ds, _ = pattern.hem_courses(d, u0, r0, u, _BORDER.rows, 17, .60)
         c_ = np.broadcast_to(c, rs.shape)
         # its lower half lies on the upper layer of the jabot
         lift = 0.0022 * np.exp(-((np.abs(c_) / 0.62) ** 3)) * ss(0.35, 0.90, rs)
         ps = form(c_, rs, CubicSpline(c0, hem)(c), lift)
-        n = gnorm(ps) * -1
         on = ss(u0[2] - 0.004, u0[2] + 0.010, u) * ss(u0[2] - 0.004, u0[2] + 0.010, 1 - u)
         side = beside_edge(ps)
-        wide = np.linalg.norm(np.diff(ps, axis=1), axis=2).sum(1, keepdims=True) / p.mx
-        us = u[None] * np.ones_like(rs)
-        f = top_cloth.drape(p, us, 1 - rs, 0.24, 0.0024, 0.0029, wide)
-        f = f * (0.25 + 0.75 * ss(0.010, 0.030, ds)) * ss(0, 0.012, side)
         edge = top_cloth.lip(side, 0.0036, 0.0006, 0.0006) + 0.0005 * np.exp(-(((side - 0.0008) / 0.0010) ** 2))
-        x = ps + n * (f + np.maximum(_BORDER.height_at(ds, 1) * on, edge))[..., None]
-        y = top_cloth.Sheet(
-            ps=x,
-            th=0.0020,
-            out=-1,
-            uv=np.stack([us, 1 - rs], -1),
-            rows=[*range(0, 17, 2), 22, 30, len(rs) - 1],
-            cols=3,
-            r=4,
-            fat=1.1,
-            ns=n,
-        )
+        x, n, uv = pattern.worked_face(ps, u, rs, ds, p, _BORDER, closed=False, out=-1,
+                                       folds=(.24, .0024, .0029), ease=(.25, .010, .030), on=on,
+                                       edge=edge, side_gain=ss(0, .012, side))
+        y = top_cloth.Sheet(x, .0020, out=-1, uv=uv, rows=[*range(0, 17, 2), 22, 30, len(rs) - 1],
+                            cols=3, r=4, fat=1.1, ns=n)
         _ = (
             Mesh()
             .add(y.verts, y.faces, y.carried(wbody(ps.reshape(-1, 3))), y.uvs, y.mats)
@@ -803,11 +738,8 @@ if NATIVE:
         def wj(vs: F64) -> Weights:
             z = vs[:, 2]
             f = ss(1.300, 1.262, z) * 0.75
-            ws = {k: w * (1 - f) for k, w in wbody(vs).items()}
-            for b, i, w in ctx.chain_w("jabot", np.clip((1.312 - z) / 0.066, 0, 1)):
-                ws[b] = np.zeros(len(vs))
-                ws[b][i] = w * f[i]
-            return ws
+            t = np.clip((1.312 - z) / .066, 0, 1)
+            return pattern.chain_weights(ctx.chain_w, ("jabot",), t, base=wbody(vs), mix=f)
 
         for k, layer in enumerate(JABOT):
             h = resample(np.array([(x, 0, z) for x, z in layer.seam]), 160)
@@ -924,12 +856,6 @@ if NATIVE:
             v = np.clip((ztop(a) - z) / (ztop(a) - zbot(a)), 0, 1)
             return corset_point(a, z, self.relief(np.degrees(a), v) + o)
 
-    def fill(x: F64, gap: float) -> F64:
-        """sorted places x with more of them where two are further apart than gap"""
-        x = np.unique(np.round(x, 5))
-        parts: list[F64] = [np.linspace(a, b, math.ceil((b - a) / gap) + 1)[:-1] for a, b in pairwise(x)]
-        return np.concatenate([*parts, x[-1:]])
-
     def corset(ctx: Ctx, m: Cloths) -> Waist:
         """Returns its finished surface"""
         cloth_, p = top_paint.corset(RADIUS, TALL, BONE)
@@ -941,45 +867,32 @@ if NATIVE:
 
         rib = (-5.4, -4.5, -4.1, -3.6, -3.1, -2.6, -2.2, -1.2, 0, 1.2, 2.2, 2.6, 3.1, 3.6, 4.1, 4.5, 5.4)
         # columns: close together where there is something to see
-        g = fill(
-            x=np.concatenate(
-                [
-                    np.array([0, 0.8, 1.6, 2.4, 3.4, 5.0]),
-                    *(about(b, rib) for b in CHANNELS),
-                    about(FRONT, (-2.6, -1.8, -1.2, -0.6, -0.25, 0.25, 0.6, 1.0, 1.7, 2.6)),
-                    180 - about(CLOSED, (4.0, 3.2, 2.8, 2.4, 1.4, 0.5, 0.2, -0.2, -0.5, -1.2)),
-                    180 - about(0, (0, 0.5, 1.1, 1.9)),
-                ]
-            ),
-            gap=2.3,
-        )
-        v = np.array([0, 0.02, 0.05, *np.linspace(0.085, 0.915, 27), 0.95, 0.98, 1.0])
-        gs, v_ = np.meshgrid(np.concatenate([g, -g[-2:0:-1]]), v)
+        stops = np.concatenate([
+            np.array([0, .8, 1.6, 2.4, 3.4, 5.0]),
+            *(about(b, rib) for b in CHANNELS),
+            about(FRONT, (-2.6, -1.8, -1.2, -.6, -.25, .25, .6, 1., 1.7, 2.6)),
+            180 - about(CLOSED, (4., 3.2, 2.8, 2.4, 1.4, .5, .2, -.2, -.5, -1.2)),
+            180 - about(0, (0, .5, 1.1, 1.9)),
+        ])
+        g = pattern.supported_half(stops, 2.3, 5)
+        v = pattern.matched_edges(0., 1., (0., .02, .05), .085, 27)
+        gs, v_ = np.meshgrid(g, v)
         gs = gs + np.sign(gs) * bowed(np.abs(gs), v_)
         ths = np.radians(gs)
         zs = ztop(ths) + (zbot(ths) - ztop(ths)) * v_
         base = corset_point(ths, zs, 0.0)
         ps = corset_point(ths, zs, waist.relief(gs, v_))
         gs = np.concatenate([gs, gs[:, :1]], 1)
-        gs[:, len(g) :] += 360
-        x = top_cloth.Sheet(
-            ps=ps,
-            th=0.0030,
-            out=-1,
-            closed=True,
-            uv=np.stack([gs / 360 + 0.5, 1 - np.concatenate([v_, v_[:, :1]], 1)], -1),
-            rows=[*range(0, 33, 6), 32],
-            cols=3,
-            r=1,
-            fat=0.3,
-            ns=gnorm(base, True) * -1,
-        )
+        gs[:, len(g) // 2 + 1:] += 360
+        uv = np.stack([gs / 360 + .5, 1 - np.concatenate([v_, v_[:, :1]], 1)], -1)
+        x = top_cloth.Sheet(ps, .0030, out=-1, closed=True, uv=uv, rows=[*range(0, 33, 6), 32],
+                            cols=3, r=1, fat=.3, ns=-gnorm(base, True))
         y = Mesh().add(x.verts, x.faces, x.carried(wbody(base.reshape(-1, 3))), x.uvs, x.mats)
         lace(y, waist)
         _ = y.out(ctx, "top_corset", [cloth_, m.black_in], outline=0.0032, sharp=75, fine=0)
         # binding: a round roll over both edges; its section stays upright, so that the peak at the front has a clean mitre
-        half = fill(np.array([*np.arange(0, 6.1, 0.45), 8, 12, 180]), 2.6)
-        a = np.radians(np.concatenate([half, -half[-2:0:-1]]))
+        stops = np.array([*np.arange(0, 6.1, .45), 8, 12, 180])
+        a = np.radians(pattern.supported_half(stops, 2.6, 5))
         es = Mesh()
         for z, d in ((ztop(a), -1), (zbot(a), 1)):
             o = corset_point(a, z + d * 0.0014, -0.0007)
@@ -1003,14 +916,13 @@ if NATIVE:
             at = np.concatenate([np.array(f) for f in fs])
             _ = x.add(vs, fs, wbody(np.repeat(own, len(vs) // len(own), 0)), np.stack([d, 1 - v], 1)[at])
 
+        t = np.linspace(0., 1., 9)
+        recess = .0009 * np.abs(2 * t - 1) ** 6
         for j in range(9):
-            v0 = 0.075 + 0.105 * j
-            for sg in (1, -1):
-                t = np.linspace(0, 1, 9)
-                d, v = sg * 2.9 * (2 * t - 1), v0 + 0.080 * t
+            v0 = .075 + .105 * j
+            for d, v, o in cloth_trim.crossings(t, v0, .080, 2.9, base=.0004, peaks=(.0011, 0.),
+                                                  spread=.22, recess=recess):
                 a = math.pi + np.radians(d)
-                # one lies over the other, both dive into their eyelets
-                o = 0.0004 + 0.0011 * (sg > 0) * np.exp(-(((t - 0.5) / 0.22) ** 2)) - 0.0009 * np.abs(2 * t - 1) ** 6
                 ps = waist.point(a, z(a, v), o)
                 vs, fs, _us = tube(ps, ngon(6), 0.00078, up=(0, 1, 0))
                 put(vs, fs, ps, np.repeat(d, 6) / 360 + 1.0, np.repeat(v, 6))
@@ -1133,88 +1045,21 @@ if NATIVE:
         ]
     )
 
-    @final
-    class Tube:
-        """sleeve surface around a curved centre line: phi 0 = front, 90 deg = outside of the arm, 180 = back"""
-
-        def __init__(self, ks: F64) -> None:
-            self.knots: F64 = np.asarray(ks, float)
-            d = np.r_[
-                0,
-                np.cumsum(
-                    np.linalg.norm(np.diff(self.knots[:, :3], axis=0), axis=1) + 0.25 * np.abs(np.diff(self.knots[:, 3]))
-                ),
-            ]
-            self.length: float = d[-1]
-            self.u: F64 = d / d[-1]
-            self.sp: PchipInterpolator = PchipInterpolator(self.u, self.knots)
-            self.cs: CubicSpline = CubicSpline(self.u, self.knots[:, :3])
-
-        def point(self, ph: float | F64, t: float | F64, o: float | F64 = 0.0) -> F64:
-            ph, t = np.broadcast_arrays(np.asarray(ph, float), np.asarray(t, float))
-            q = self.sp(t)
-            c = self.cs(t)
-            a = unit(self.cs(t, 1))
-            y = np.array([0, 1.0, 0])
-            e2 = unit(y - a * (a @ y)[..., None])
-            e1 = np.cross(a, e2)
-            return c + e1 * ((q[..., 3] + o) * np.sin(ph))[..., None] - e2 * ((q[..., 4] + o) * np.cos(ph))[..., None]
-
-    UP: Final[Tube] = Tube(US)
+    UP = sleeve_cut.Loft(US, width_weight=.25)
 
     def puff_folds(seed: int) -> Folds:
-        """a few deep loops above the band, small gathers between them, long soft folds from the shoulder; u = angle*.055
-        m, v = 0..1 down the sleeve"""
-        rng = np.random.default_rng(seed)
-        it: list[Groove] = []
-        per = TAU * 0.055
-        n = 6
-        o = rng.uniform(0, 1)
-        for k in range(n):
-            it.append(
-                Groove(
-                    u=(k + o + rng.uniform(-0.22, 0.22)) * per / n,
-                    w=rng.uniform(0.0062, 0.0092),
-                    d=rng.uniform(0.0080, 0.0125),
-                    v1=0.985,
-                    v0=rng.uniform(0.785, 0.850),
-                    sl=rng.uniform(-0.06, 0.06),
-                    cr=0.42,
-                    big=1,
-                )
-            )
-        for k in range(n):
-            it.append(
-                Groove(
-                    u=(k + o + 0.5 + rng.uniform(-0.15, 0.15)) * per / n,
-                    w=rng.uniform(0.0030, 0.0042),
-                    d=rng.uniform(0.0030, 0.0048),
-                    v1=0.985,
-                    v0=rng.uniform(0.88, 0.92),
-                    sl=rng.uniform(-0.05, 0.05),
-                    cr=0.4,
-                    big=0,
-                )
-            )
-        n = 7
-        o = rng.uniform(0, 1)
-        for k in range(n):
-            it.append(
-                Groove(
-                    u=(k + o + rng.uniform(-0.25, 0.25)) * per / n,
-                    w=rng.uniform(0.0070, 0.0110),
-                    d=rng.uniform(0.0028, 0.0050),
-                    v1=0.06,
-                    v0=rng.uniform(0.36, 0.62),
-                    sl=rng.uniform(-0.03, 0.03),
-                    cr=0.45,
-                    big=2,
-                )
-            )
-        return Folds(it, per)
+        """Paired deep/shallow gathers and independent shoulder folds, in painter order."""
+        draft = sleeve_cut.GatherDraft(seed, TAU * .055)
+        phase = draft.rng.uniform(0., 1.)
+        draft.row(draft.spaced(6, .22, phase=phase), (.0062, .0092), (.008, .0125),
+                  (.785, .850), .985, .06, crest=.42, mark=1)
+        draft.row(draft.spaced(6, .15, phase=phase, shift=.5), (.003, .0042), (.003, .0048),
+                  (.88, .92), .985, .05, crest=.4)
+        draft.row(draft.spaced(7, .25), (.007, .011), (.0028, .005), (.36, .62), .06, .03, crest=.45, mark=2)
+        return draft.folds
 
     # fitted lower sleeve
-    LO: Final[Tube] = Tube(
+    LO = sleeve_cut.Loft(
         np.array(
             [
                 (0.2008, 0.0170, 1.1080, 0.0312, 0.0322),
@@ -1225,74 +1070,55 @@ if NATIVE:
                 (0.2580, -0.0042, 0.9730, 0.0322, 0.0322),
                 (0.2622, -0.0060, 0.9632, 0.0335, 0.0335),
             ]
-        )
+        ), width_weight=.25
     )
 
-    def _fit_stays(mm: F64) -> F64:
-        """Reserve the lining and the blouse turn-in, on both sides of the waist seam."""
-        p = mm * .001
-        x, y, z = p.T
-        h = np.clip(z, _CZ[0], _CZ[-1])
-        a, c, d = _CA(h), (_CB(h) + _CF(h)) * .5, (_CB(h) - _CF(h)) * .5
-        angle = np.arctan2(x / a, (c - y) / d)
-        rise = z - ztop(angle)
-        clearance = .0058 + .0038 * ss(-.041, -.009, rise)
-        # A smooth radial bound, not a replacement of the underlying rib and lumbar detail.
-        radius = (np.abs(x / (a - clearance))**2.15 + np.abs((y - c) / (d - clearance))**2.15)**(1. / 2.15)
-        excess = .5 * (radius - 1. + np.hypot(radius - 1., .055))
-        amount = ss(1.052, 1.160, z) * ss(.069, .002, rise) * excess / (1. + excess)
-        x -= x * amount
-        y -= (y - c) * amount
-        return p * 1000.
-
-    def _fit_sleeve(mm: F64, sign: int) -> F64:
-        """Align to the fitted sleeve; the overlap at the distal end rolls into the palm."""
-        mirror = np.array([sign, 1., 1.])
-        p = mm * (.001 * mirror)
-        axis = unit(WR - EL)
-        length = np.linalg.norm(WR - EL)
-        distance = (p - EL) @ axis
-        centre = EL + distance[:, None] * axis
-        ray = p - centre
-        station = (LO.knots[:, :3] - EL) @ axis
-        t = np.interp(distance, station, LO.u)
-        offset = LO.cs(t) - centre
-        offset -= (offset @ axis)[:, None] * axis
-        # Leave room for the lining, recessed lace slit and seam. Both elbow caps
-        # follow the same pressure field, with a broad release under the puff.
-        clearance = .0056 + .0008 * ss(.64, .52, t)
-        limit = np.min(LO.sp(t)[:, 3:], axis=1) - clearance
-        r = np.linalg.norm(ray, axis=1)
-        ratio = r / limit
-        pressure = .5 * (ratio - 1. + np.hypot(ratio - 1., .14))
-        # Keep the full forearm section until the hand has started inside it.
-        cuff = ss(length - .066, length - .008, distance)
-        gain = (1. - .44 * cuff) / (1. + pressure)
-        blend = ss(-.049, .017, distance)[:, None]
-        p += blend * (offset * (1. - cuff[:, None]) + ray * (gain - 1.)[:, None])
-        return p * (1000. * mirror)
-
-    def _fit_palm(mm: F64, sign: int) -> F64:
-        """Roll the open proximal hand ring inside the arm, not over its silhouette."""
-        mirror = np.array([sign, 1., 1.])
-        p = mm * (.001 * mirror)
-        axis = unit(EL - WR)
-        distance = (p - WR) @ axis
-        ray = (p - WR) - distance[:, None] * axis
-        tuck = .14 * ss(.021, .051, distance)
-        return (p - ray * tuck[:, None]) * (1000. * mirror)
-
     def tailor(ctx: Ctx) -> None:
-        """Use the original dress pattern before cutting the independent base layer."""
-        from common.top_geo import remap_mm
-        names = section("body")["names"]
-        items = {o.name: o for o in ctx.objs}
-        for part in ("lower_torso", "torso"):
-            remap_mm(items[names[part]], _fit_stays, tolerance=1e-5)
-        for side, sign in (("L", 1), ("R", -1)):
-            remap_mm(items["hand_" + side], lambda p, k=sign: _fit_palm(p, k), tolerance=1e-5)
-            for part in ("upperarm", "forearm"):
-                remap_mm(items[names[part][side]], lambda p, k=sign: _fit_sleeve(p, k), tolerance=1e-5)
+        """Measure the dressed mannequin after binding, wrist shaping and sleeve keys."""
+        from common import mesh_io
+        from common.garment_allowance import bend_cap, release, release_dome
+
+        def fit_clothing(_rig) -> None:
+            names = section("body")["names"]
+            items = {obj.name: obj for obj in ctx.objs}
+            bones = {bone.name: bone for bone in ctx.bones}
+            waist = [items[n] for n in ("top_corset", "top_corset_bind", "top_blouse", "top_peplum")]
+            if "sk_under" in items:
+                waist.append(items["sk_under"])
+            trims = {"top_corset_gold", "top_buttons", "top_peplum_trim", "top_jewels", "top_knot", "top_bib"}
+            ornaments = [obj for n, obj in items.items() if n in trims or n.startswith("top_jab")
+                         or (obj.get("garment_layer") == "outer" and n.startswith("sk_") and n != "sk_under")]
+            centre = .5 * (_CF(_CZ[4]) + _CB(_CZ[4]))
+            trunk = [items[names["lower_torso"]], items[names["torso"]], items["basic_tank"]]
+            release(trunk, waist, ornaments, origin=(0., centre, 0.), axis=(0., 0., 1.),
+                    window=(1.055, 1.110, 1.268, 1.311), gap=.0016, feather=(.010, rad(9)))
+            neck = {"top_bib", "top_yoke", "top_collar", "top_collar_frill", "top_cravat", "top_armfrill"}
+            # Let the actual folded edge drive the hand-off. The whole return must
+            # already carry full pressure as it crosses the first tank course.
+            hem = float(mesh_io.positions(items["basic_tank"].data)[:, 2].min())
+            neck.update(("top_corset", "top_corset_bind", "top_corset_gold", "top_buttons"))
+            overlay = [obj for n, obj in items.items() if n in neck or n.startswith(("top_jab", "top_capelet"))]
+            brooch = [obj for n, obj in items.items() if n.startswith("brooch_")]
+            release_dome(trunk, items["top_blouse"], overlay, rigid=brooch, origin=(0., .008, 1.310),
+                         rise=(hem - .026, hem - .002), gap=.0016, feather=(rad(3), rad(5)))
+            for side in "LR":
+                bone = bones["forearm." + side]
+                axis = np.asarray(bone.tail) - bone.head
+                length = float(np.linalg.norm(axis))
+                support = [items[names[part][side]] for part in ("upperarm", "forearm")]
+                sleeve = [items["top_" + name + side] for name in ("lower", "band", "bandfrill", "cuff", "puff")]
+                release([*support, items["hand_" + side]], sleeve,
+                        [items["top_lace" + side], items["top_eyelets" + side]], origin=bone.head, axis=axis,
+                        window=(-.055, -.008, length + .006, length + .040), gap=.0015,
+                        feather=(.009, rad(13)), radial_fade=(.043, .076))
+                upper = bones["upperarm." + side]
+                cap = items["top_puff" + side]
+                centre = bend_cap(cap, support[0], start=upper.head, end=upper.tail,
+                                  turn=(.43, .75), gap=.003, phase=-.25)
+                release_dome([support[0]], cap, (), origin=centre, rise=(1.171, 1.207),
+                             gap=.0025, feather=(rad(5), rad(7)))
+
+        ctx.after.append(fit_clothing)
 
     # the foot of the balloon: the cloth stands up out of the band, falls over and hangs in a full round over it. Place on
     # the sleeve as cut -> distance from the lower sleeve and height over its upper edge, metres
@@ -1312,25 +1138,6 @@ if NATIVE:
             (1.0, 0.0009, -0.0045),
         ]
     )
-
-    def pleats(f: Folds, seed: int, per: float, u: F64, t: F64) -> F64:
-        """gathers of the balloon over the band, -1..0: round closed folds side by side with soft valleys between them.
-        These lie where the loops of f are drawn and once more between them; each runs up the sleeve as far as it
-        likes. u, t: grids"""
-        rng = np.random.default_rng(seed)
-        drawn = np.sort([g.u % per for g in f.it if g.big < 2])
-        drawn = drawn[np.append(True, np.diff(drawn) > per / 40)]
-        q: list[float] = []
-        for a, c in zip(drawn, np.append(drawn[1:], drawn[0] + per)):
-            n = max(1, round((c - a) / (per / 21)))
-            q += [a + (c - a) * (k + (0.14 * rng.uniform(-1, 1) if k else 0)) / n for k in range(n)]
-        b = np.array([*q, q[0] + per])
-        n = len(q)
-        x = (u - q[0]) % per + q[0]
-        k = np.clip(np.searchsorted(b, x, "right") - 1, 0, n - 1)
-        z = 2 * (x - b[k]) / (b[k + 1] - b[k]) - 1
-        top = rng.uniform(0.74, 0.86, n)
-        return (np.cos(z * math.pi / 2) ** 1.25 - 1) * ss(0, 1, (t - top[k]) / (0.915 - top[k]))
 
     def hanging_folds(sd: int, h: float, per: float) -> list[Crease]:
         """long soft folds that climb from the hanging foot of the balloon"""
@@ -1356,14 +1163,7 @@ if NATIVE:
         """the balloon"""
         nu = 220
         ph = np.linspace(0, TAU, nu, endpoint=False)
-        t = np.concatenate(
-            [
-                np.linspace(0, 0.40, 9)[:-1],
-                np.linspace(0.40, 0.80, 25)[:-1],
-                np.linspace(0.80, 0.90, 11)[:-1],
-                np.linspace(0.90, 1, 29),
-            ]
-        )
+        t = pattern.stations((0., .40, .80, .90, 1.), (8, 24, 10, 28))
         phs, tt = np.meshgrid(ph, t)
         fs = puff_folds(sd)
         cloth_, p = top_paint.puff(fs, sd, side, UP.length)
@@ -1372,11 +1172,7 @@ if NATIVE:
         # the weight of the cloth: it hangs lowest outside and behind the arm
         a = a - 0.0015 * (0.5 + 0.5 * np.cos(phs - rad(120))) * ss(0.008, 0.030, r) * ss(0.80, 0.88, tt)
         k = ss(0.80, 0.885, tt)
-        z = (LO.cs(0) - UP.cs(tt)) @ unit(UP.cs(1.0, 1))
-        ps = UP.point(phs, tt, (r + 0.0315 - UP.sp(tt)[..., 3]) * k) - unit(UP.cs(1.0, 1)) * ((a - z) * k)[..., None]
-        # at the band the foot follows the forearm, not the upper arm
-        foot = LO.point(phs, 0, r) - unit(LO.cs(0, 1)) * a[..., None]
-        ps = ps + (foot - ps) * ss(0.83, 0.92, tt)[..., None]
+        ps = UP.return_to(LO, phs, tt, r, a, k, ss(.83, .92, tt))
         ns = -gnorm(ps, True)
         # the loops over the band are drawn with two lines each
         lines: dict[int, list[float]] = {2: [0.42], 1: [0.52, 0.28], 0: [0.48]}
@@ -1398,10 +1194,12 @@ if NATIVE:
         back = 0.72 + 0.38 * (0.5 + 0.5 * np.cos(phs - rad(135)))
         g = g * back * (1 - ss(0.86, 0.93, tt)) * (0.15 + 0.85 * ss(0.20, 0.46, tt))
         deep = np.interp(tt, [0.86, 0.90, 0.93, 0.95, 0.97], [0.0021, 0.0017, 0.0009, 0.0004, 0])
-        g = g + pleats(fs, sd + 9, per, x, tt) * deep
+        anchors = [fold.u for fold in fs.it if fold.big < 2]
+        g += sleeve_cut.puckers(x, tt, anchors, per, seed=sd + 9, separation=per / 40, pitch=per / 21,
+                                  jitter=.14, tip=(.74, .86), stop=.915, power=1.25) * deep
         g = g + 0.0022 * np.sin(2 * phs + 5.2 * tt + sd) * np.sin(math.pi * tt) * (1 - k)
         ps = ps + ns * g[..., None]
-        t0 = np.concatenate([np.linspace(0, 0.60, 14)[:-1], np.linspace(0.60, 0.78, 8)[:-1], np.linspace(0.78, 1, 19)])
+        t0 = pattern.stations((0., .60, .78, 1.), (13, 7, 18))
         ph0 = np.linspace(0, TAU, 112, endpoint=False)
         before = Before("top_puff" + side, t0, ph0, phs.ravel(), tt.ravel(), True)
         # room under the cape: found on the plain sleeve, so that no fold is pushed over its neighbour
@@ -1439,25 +1237,11 @@ if NATIVE:
         return w + 0.0004 * (0.5 - pull) * ss(0.58, 0.44, t)
 
     def lower_folds(sd: int) -> Folds:
-        rng = np.random.default_rng(sd + 1)
-        it: list[Groove] = []
-        # from the band down, then from the cuff up: end held, free end, width, depth, slant, how many
-        for v1, lo, hi, w, d0, d1, sl, n in (
-            (0.0, 0.30, 0.45, 0.0040, 0.0012, 0.0022, 0.08, 5),
-            (1.0, 0.55, 0.75, 0.0036, 0.0014, 0.0026, 0.06, 6),
-        ):
-            for _k in range(n):
-                it.append(
-                    Groove(
-                        u=rng.uniform(0, TAU * 0.03),
-                        w=w,
-                        d=rng.uniform(d0, d1),
-                        v0=rng.uniform(lo, hi),
-                        v1=v1,
-                        sl=rng.uniform(-sl, sl),
-                    )
-                )
-        return Folds(it, TAU * 0.03)
+        # Small compressed tucks alternate from the band and the cuff.
+        draft = sleeve_cut.GatherDraft(sd + 1, TAU * .03)
+        draft.row(5, .0040, (.0012, .0022), (.30, .45), 0., .08, crest=.4)
+        draft.row(6, .0036, (.0014, .0026), (.55, .75), 1., .06, crest=.4)
+        return draft.folds
 
     # the two gold cords above the cuff, seen from the end of the sleeve
     CUFF_CORDS: Final[tuple[EdgeCord, EdgeCord]] = (EdgeCord(0.0126, 0.0012), EdgeCord(0.0083, 0.0022))
@@ -1502,8 +1286,8 @@ if NATIVE:
             """points o metres over the cloth, x metres beside the middle of the slit, and its normals; the slit itself is
             bridged"""
             x, t, o = np.broadcast_arrays(*(np.atleast_1d(np.asarray(k, float)) for k in (x, t, o)))
-            c, e = x / 0.030 + LACE, 1e-3
-            n = unit(-np.cross(LO.point(c + e, t) - LO.point(c - e, t), LO.point(c, t + e) - LO.point(c, t - e)))
+            c = x / .030 + LACE
+            n = pattern.normal_at(LO.point, c, t, 1e-3, 1e-3, out=-1)
             return LO.point(c, t) + n * (self.folds(x + self.middle, t) + o)[:, None], n
 
     def lower(ctx: Ctx, m: Cloths, side: str, sd: int, mir: bool) -> LowerSleeve:
@@ -1537,15 +1321,8 @@ if NATIVE:
         p0 = LO.point(ph, tt)
         ps = p0 + -gnorm(p0, True) * g[..., None]
         u = np.concatenate([ph, ph[:, :1] + TAU], 1) / TAU
-        c = cloth(
-            ps=ps,
-            th=0.0018,
-            out=-1,
-            cu=True,
-            uv=np.stack([u, np.broadcast_to(1 - t[:, None], u.shape)], -1),
-            ns=-gnorm(ps, True),
-            up=up,
-        )
+        uv = np.stack([u, np.broadcast_to(1 - t[:, None], u.shape)], -1)
+        c = cloth(ps, .0018, out=-1, cu=True, uv=uv, ns=-gnorm(ps, True), up=up)
         _ = (
             Mesh()
             .add(c.v, c.f, warm(c.v), c.u, c.lining, c.rep(ink(h - y, CUFF_CORDS)), mirror=mir)
@@ -1566,7 +1343,7 @@ if NATIVE:
         nu = 256
         ph, ys = np.meshgrid(np.linspace(0, TAU, nu, endpoint=False), y)
         tt = ys / 0.025 * 0.135 - 0.02
-        ax = unit(LO.cs(0, 1))
+        ax = unit(LO.path(0, 1))
         o = 0.0036 - 0.0006 * ss(0.015, 0.025, ys) + 0.0008 * np.sin(math.pi * ys / 0.025)
         ps = LO.point(ph, np.clip(tt, 0, 1), o)
         ps = ps + ax * (np.minimum(tt, 0) * LO.length)[..., None]
@@ -1579,45 +1356,20 @@ if NATIVE:
         g = g - dent
         # both edges are turned and lie calm: the tucks begin below them
         g = g * ss(0.0010, 0.0036, ys) * ss(0.0245, 0.0222, ys) + 0.00035 * ss(0.0026, 0.0018, ys)
-        c = cloth(
-            ps=ps,
-            th=0.0019,
-            out=-1,
-            cu=True,
-            uv=np.stack(np.meshgrid(np.arange(nu + 1) / nu, 1 - y / 0.025), -1),
-            ns=-gnorm(ps, True),
-            up=g,
-            c=4,
-            ring=(50, 130),
-        )
+        uv = np.stack(np.meshgrid(np.arange(nu + 1) / nu, 1 - y / .025), -1)
+        c = cloth(ps, .0019, out=-1, cu=True, uv=uv, ns=-gnorm(ps, True), up=g, c=4, ring=(50, 130))
         _ = (
             Mesh()
             .add(c.v, c.f, warm(c.v), c.u, c.lining, mirror=mir)
             .out(ctx, "top_band" + side, [cloth_, m.ivory_in], outline=0.0020, line=WL, fine=0)
         )
 
-    class Around(NamedTuple):
-        """closed line round the lower sleeve for a ruffle: angles, points, axis of the arm and outwards at every point"""
-
-        angle: F64
-        points: F64
-        axis: F64
-        out: F64
-
-    def around(t: float, o: float) -> Around:
-        q = np.linspace(0, TAU, 181)
-        a = LO.point(q, t, o)
-        ax = np.broadcast_to(unit(LO.cs(t, 1)), a.shape)
-        d = unit(LO.point(q, t, 0.02) - LO.point(q, t, 0))
-        return Around(q, a, ax, unit(d - ax * (d * ax).sum(1)[:, None]))
-
     def band_frill(ctx: Ctx, m: Cloths, side: str, sd: int, mir: bool) -> None:
         """small ruffle in the hollow under the balloon. Its foot runs flat and straight behind the edge of the band, the
         gathers open above it"""
-        q, a, ax, o = around(0.0, 0.0023)
-        ls = 0.0084
-        rows = hem_rows(ls, 0.0009, 0.0022, 11)
-        v = np.concatenate([np.zeros(2), rows.v])  # the first two rows go down into the band
+        q, a, ax, o = LO.rim(0., .0023, 180, .02)
+        ls = .0084
+        edge = sleeve_cut.TurnedEdge(ls, .0009, .0022, 11, 1., heights=(.00025, .0002), inserts=(.0036, .0016))
         n = 17
         # towards the body the folds are seen end on: there they lie flatter, or they pile up to a lump
         k = np.abs((np.arange(n) + 0.5) / n * 360 - 245)
@@ -1629,7 +1381,7 @@ if NATIVE:
             n=n,
             seed=sd + 2,
             depth=0.0024 * (1 - 0.75 * (0.5 + 0.5 * np.cos(math.pi * np.minimum(k / 120, 1)))),
-            v=v,
+            v=edge.rows,
             prof=lambda s: (0.95 * s - 0.09 * s * s, 0.20 * s + 0.30 * s * s),
             om=(54, 74),
             om0=26,
@@ -1645,16 +1397,7 @@ if NATIVE:
             nip=0.0,
             bow=0.9,
         )
-        r[:2] += ax[0] * np.array([0.0036, 0.0016])[:, None, None]
-        c = cloth(
-            ps=r,
-            th=0.0009,
-            out=1,
-            cu=True,
-            uv=_strip_uv(ph, v),
-            up=np.concatenate([np.zeros(2), 0.00025 * rows.hem + 0.0002 * rows.line])[:, None],
-            ring=(45, 90, 135),
-        )
+        c = edge.sew(r, ph, ax[0], .0009, repeats=4, out=1, step=2, ring=(45, 90, 135))
         # stiffer cloth: every point is carried partly like the seam of its fold instead of its own place
         ws = warm(c.v + (c.rep(np.broadcast_to(r[:1], r.shape)) - c.v) * 0.3)
         _ = (
@@ -1663,15 +1406,12 @@ if NATIVE:
             .out(ctx, "top_bandfrill" + side, [m.frill, m.ivory_in], outline=0.0015, line=SEAM, fine=0)
         )
 
-    def _strip_uv(ph: F64, v: F64) -> F64:
-        """uv of a closed ruffle on the tiling ruffle texture"""
-        return np.stack(np.meshgrid(np.append(ph, ph[-1] + ph[1] - ph[0]) / 4, 1 - v), -1)
-
     def cuff(ctx: Ctx, m: Cloths, side: str, sd: int, mir: bool) -> None:
         """ruffle over the hand: gathered inside the end of the sleeve, open in round folds, turned hem with a row of
         stitches"""
-        q, a, ax, o = around(1.0, 0.0)
-        v, h, b = hem_rows(0.044, 0.0024, 0.0046, 16, 1.2)
+        q, a, ax, o = LO.rim(1., 0., 180, .02)
+        edge = sleeve_cut.TurnedEdge(.044, .0024, .0046, 16, 1.2, heights=(.0004, .00045))
+        v = edge.rows
         # it comes straight out of the sleeve and turns outwards round the edge
         s = np.array([0, 0.10, 0.17, 0.26, 0.42, 0.65, 1.0])
         outwards = PchipInterpolator(s, [0, 0.002, 0.022, 0.082, 0.205, 0.375, 0.610])
@@ -1701,7 +1441,7 @@ if NATIVE:
             skew=0.20,
         )
         # beside the skirt (inner side of the arm, a little behind it) the ruffle hangs steeper and in shallower waves
-        d: F64 = r - LO.cs(1)
+        d: F64 = r - LO.path(1)
         w: F64 = d - (d @ ax[0])[..., None] * ax[0]
         wide = np.linalg.norm(w, axis=2)
         e = np.maximum(wide - wide[:1], 0)
@@ -1712,16 +1452,7 @@ if NATIVE:
         # full cloth: in less than 1.8 mm the shadow ray of toon.py (.8 mm steps through the ink) loses the ruffle and
         # flecks of light fall on the hand. The hem alone is thin
         th = np.interp(v, [0, 0.12, 0.80, 0.90, 1], [0.0014, 0.0018, 0.0018, 0.0014, 0.0013])
-        c = cloth(
-            ps=r,
-            th=th[:, None],
-            out=-1,
-            cu=True,
-            uv=_strip_uv(ph, v),
-            up=(0.0004 * h + 0.00045 * b)[:, None],
-            c=1,
-            ring=(45, 90, 135),
-        )
+        c = edge.sew(r, ph, ax[0], th[:, None], repeats=4, out=-1, step=1, ring=(45, 90, 135))
         _ = (
             Mesh()
             .add(c.v, c.f, warm(c.v), c.u, c.lining, mirror=mir)
@@ -1744,24 +1475,14 @@ if NATIVE:
         xs = Mesh()
         ys = Mesh()
         h = LO.length
-        rr = 0.00165
-        sides = 10
+        g = np.linspace(0., 1., 25)
+        ends = np.minimum(g, 1 - g)
+        radius = .00165 * (.55 + .45 * ss(0., .05, ends))
+        shadow = .85 * (1 - ss(0., .12, ends))
 
-        def strand(x: F64, t: F64, o: F64, shade: Callable[[F64], F64]) -> None:
-            g, k = np.linspace(0, 1, 25), np.linspace(0, 1, len(x))
-            ps = resample(at(x, t, o)[0], 25)
-            n = at(np.interp(g, k, x), np.interp(g, k, t))[1]
-            t_ = unit(np.gradient(ps, axis=0))
-            s = unit(np.cross(t_, n))
-            r = rr * (0.55 + 0.45 * ss(0, 0.05, np.minimum(g, 1 - g)))
-            vs, fs, us = tube(ps, ngon(sides), r, frame=(s, np.cross(s, t_)))
-            us[:, 1] *= np.linalg.norm(np.diff(ps, axis=0), axis=1).sum() / 0.0066
-            vs, fs, us = outward(vs, fs, us)
-            _ = xs.add(vs, fs, warm(np.repeat(ps, sides, 0)), us, mirror=mir, dk=np.repeat(shade(g), sides))
-
-        def ends(k: F64) -> F64:
-            """it comes out of one eyelet and dives into the next"""
-            return 0.85 * (1 - ss(0, 0.12, np.minimum(k, 1 - k)))
+        def strand(x: F64, t: F64, o: F64, shade: F64) -> None:
+            path = cloth_trim.CordPath.lace(at, x, t, o, g)
+            path.sew(xs, ngon(10), radius, None, .0066, warm, shade=shade, carry=True, mirror=mir)
 
         k = np.array([0, 0.015, 0.05, 0.11, 0.20, 0.32, 0.42, 0.5])
         k = np.concatenate([k, 1 - k[-2::-1]])
@@ -1771,25 +1492,22 @@ if NATIVE:
             fp=[-0.0007, -0.0002, 0.0010, 0.0018, 0.0019, 0.0018, 0.0017],
         )
         for i in range(len(ROWS) - 1):
-            for s_ in (1, -1):
-                up = (s_ > 0) == (i % 2 == 0)
-                over_ = (0.0021 if up else -0.0009) * np.exp(-(((k - 0.5) / 0.21) ** 2))
-                t = ROWS[i] + (ROWS[i + 1] - ROWS[i]) * k
-                # under the band the lace lies flat
-                o = (rise + over_) * ss(0.112, 0.140, t) - 0.0010 * ss(0.140, 0.112, t)
-                strand(-s_ * HOLE[i] + s_ * (HOLE[i] + HOLE[i + 1]) * k, t, o, ends)
+            cross = cloth_trim.crossings(k, ROWS[i], ROWS[i + 1] - ROWS[i], (HOLE[i], HOLE[i + 1]),
+                                         base=rise, peaks=(.0021, -.0009), spread=.21, reverse=bool(i % 2))
+            for x, t, offset in cross:
+                # Under the band the lace lies flat.
+                strand(x, t, offset * ss(.112, .140, t) - .0010 * ss(.140, .112, t), shadow)
         # the ends: through the ring, round its bar and back under it
         ring_t, bar = 0.588, 0.0038
         for s_ in (1, -1):
             x = s_ * np.array([HOLE[-1], HOLE[-1] - 0.0002, 0.0112, 0.0095, 0.0072, 0.0054, 0.0046, 0.0042, 0.0040])
             t = np.array([ROWS[-1], ROWS[-1] + 0.002, 0.484, 0.503, 0.530, 0.552, 0.564, 0.572, 0.574])
             o = np.array([-0.0007, -0.0002, 0.0012, 0.0019, 0.0024, 0.0040, 0.0038, 0.0018, -0.0006])
-            strand(x, t, o, lambda k: 0.85 * (1 - ss(0, 0.12, k)))
+            strand(x, t, o, .85 * (1 - ss(0., .12, g)))
         for r, c in zip(ROWS, HOLE):
             for s_ in (1, -1):
                 p, n = at(s_ * c, r, 0.0005)
-                v, f, u = outward(*ringlet(p[0], n[0], 0.0027, 0.0009, seg=20, sec=8))
-                _ = ys.add(v, f, warm(np.repeat(p, len(v), 0)), u, mirror=mir)
+                cloth_trim.eyelet(ys, p[0], n[0], .0027, .0009, 20, 8, warm, rigid=True, mirror=mir)
 
         def ring(
             x: float, t: float, o: float, a: float, b: float, turn: float, lean: float = 0.0, r: float = 0.0009
@@ -1797,15 +1515,13 @@ if NATIVE:
             """link of the chain: a, b half length and half width, turn: about its length, lean: in the cloth"""
             ps, ns = at(x, t, o)
             c, n = ps[0], ns[0]
-            d = unit(LO.cs(t, 1))
+            d = unit(LO.path(t, 1))
             d = unit(d - n * d.dot(n))
             s = np.cross(d, n)
             d, s = d * math.cos(lean) + s * math.sin(lean), s * math.cos(lean) - d * math.sin(lean)
-            q = np.arange(20) * TAU / 20
             w = s * math.cos(turn) + n * math.sin(turn)
-            # straight sides, round ends
-            line = c + d * (np.cos(q) * a)[:, None] + w * (np.sign(np.sin(q)) * np.abs(np.sin(q)) ** 0.8 * b)[:, None]
-            vs, fs, us = outward(*tube(line, ngon(8), r, up=n, closed=True))
+            loop = cloth_trim.Oval(a, b, 20, powers=(1., .8))
+            vs, fs, us = loop.wire(c, d, w, n, r, 8)
             _ = ys.add(vs, fs, warm(vs), us, mirror=mir)
 
         for s_ in (1, -1):
@@ -1858,22 +1574,10 @@ if NATIVE:
                 ]
             )
             self.hem: CubicSpline = CubicSpline(hs[:, 0], hs[:, 1:])
-            rng = np.random.default_rng(17)
-            self.fd: Folds = Folds(
-                [
-                    Groove(
-                        u=x + rng.normal(0, 0.008),
-                        w=rng.uniform(0.017, 0.027),
-                        d=rng.uniform(0.0024, 0.0038),
-                        v1=0.34,
-                        v0=rng.uniform(0.56, 0.90),
-                        v2=0.17,
-                        sl=rng.uniform(-0.05, 0.05),
-                        cr=0.45,
-                    )
-                    for x in np.arange(0.05, 0.97, 0.076)
-                ]
-            )
+            draft = sleeve_cut.GatherDraft(17)
+            marks = (x + draft.rng.normal(0, .008) for x in np.arange(.05, .97, .076))
+            draft.row(marks, (.017, .027), (.0024, .0038), (.56, .90), .34, .05, crest=.45, end=.17)
+            self.fd = draft.folds
 
         def point(self, q: float | F64, t: float | F64) -> F64:
             q, t = np.broadcast_arrays(np.asarray(q, float), np.asarray(t, float))
@@ -1990,7 +1694,7 @@ if NATIVE:
         # the two gold cords, the upper one first
         trim = [EdgeCord(j.at, j.width) for j in top_paint.TRIM if j.kind == "cord"][::-1]
         d_ = np.array([0.0133, 0.0122, *cord(trim[0]), *cord(trim[1]), 0.0036, 0.0021, 0.0009, 0.0])
-        s = np.concatenate([np.linspace(0, 0.11, 5)[:-1], np.linspace(0.11, 0.50, 20)[:-1], np.linspace(0.50, 1, 22)])
+        s = pattern.stations((0., .11, .50, 1.), (4, 19, 21))
         t = np.empty((len(s) + len(d_), len(qs)))
         for i, a in enumerate(qs):
             way = -distance(np.stack([tk, np.full(len(tk), a)], 1))
@@ -2052,7 +1756,7 @@ if NATIVE:
 
     def capelet(ctx: Ctx, bs: Torso, tf: PchipInterpolator, ms: Cloths) -> WornCape:
         c = Cape(bs, tf)
-        ts = np.array([*np.linspace(0, 0.42, 15)[:-1], *np.linspace(0.42, 0.93, 8), 0.965, 1.0])
+        ts = np.r_[pattern.stations((0., .42, .93), (14, 7)), .965, 1.]
         tn = np.linspace(0, 1, NN)
         par = ["x_cape0.", "x_cape1.", "x_cape2.", "x_cape3.", "x_cape4.", "x_cape5.", "chest"]
         for m, sd in ((1, "L"), (-1, "R")):
@@ -2076,20 +1780,6 @@ if NATIVE:
         cloth_, p = top_paint.capelet(c.fd, g, q, t, MOTIF)
         distance = RegularGridInterpolator((t[:, 0], q[0]), np.linalg.norm(g - g[-1:], axis=2))
         q, t, d, h, line, net = cape_net(c, bs, p, distance)
-
-        def carried(v: F64, q: F64, t: F64, m: int) -> Weights:
-            """yoke at the seam, the chains of the cape below it: v rest position, q and t its place on the cape"""
-            ws = {k: w * (1 - ss(0.02, 0.24, t)) for k, w in wbody(v).items()}
-            x = q * (NC - 1)
-            i = np.clip(np.floor(x).astype(int), 0, NC - 2)
-            f = x - i
-            f = f * f * (3 - 2 * f)
-            r = ss(0.02, 0.24, t)
-            for k in range(NC):
-                w = np.where(i == k, 1 - f, 0) + np.where(i + 1 == k, f, 0)
-                for b, ii, ww in ctx.chain_w(f"capelet#{k if m > 0 else 2 * NC - 1 - k:02d}", t):
-                    ws.setdefault(b, np.zeros(len(v)))[ii] += ww * w[ii] * r[ii]
-            return ws
 
         # thin at its edges, 2.8 mm elsewhere: in thinner cloth the shadow ray of toon.py (.8 mm steps through the ink)
         # misses the cape and flecks of light fall on the sleeve
@@ -2119,8 +1809,11 @@ if NATIVE:
             before = Before("top_capelet" + sd, ts, np.linspace(0, 1, 92), qs, tt)
             raise_psd.MAP["top_capelet" + sd] = (before, before(before.old) - base * mir - 0.67 * worn * mir)
             xs = Mesh()
+            chains = [f"capelet#{k if m > 0 else 2 * NC - 1 - k:02d}" for k in range(NC)]
             for x in parts:
-                _ = xs.add(x.v, x.f, carried(x.v, x.q, x.t, m), x.u, x.m, x.line, mirror=m < 0)
+                ws = pattern.chain_weights(ctx.chain_w, chains, x.t, base=wbody(x.v), mix=ss(.02, .24, x.t),
+                                           across=x.q * (NC - 1), smooth=True)
+                _ = xs.add(x.v, x.f, ws, x.u, x.m, x.line, mirror=m < 0)
             _ = xs.out(ctx, "top_capelet" + sd, [cloth_, ms.ivory_in], outline=0.0032, line=WL, taper=True, fine=0)
         return WornCape(c, net)
 
@@ -2251,14 +1944,8 @@ if NATIVE:
             ns=ns,
         )
         q, vv = y.rep(us) + 1, y.rep(vs)
-        i = np.clip(np.floor(q).astype(int), 0, 1)
-        f = q - i
-        r = ss(0.03, 0.30, vv)
-        ws = {k: w * (1 - r) for k, w in y.carried(wbody(ps.reshape(-1, 3))).items()}
-        for k in range(3):
-            w = np.where(i == k, 1 - f, 0) + np.where(i + 1 == k, f, 0)
-            for b, ii, ww in ctx.chain_w(f"cravat#{k}", vv):
-                ws.setdefault(b, np.zeros(len(y.verts)))[ii] += ww * w[ii] * r[ii]
+        ws = pattern.chain_weights(ctx.chain_w, [f"cravat#{k}" for k in range(3)], vv,
+                                   base=y.carried(wbody(ps.reshape(-1, 3))), mix=ss(.03, .30, vv), across=q)
         _ = (
             Mesh()
             .add(y.verts, y.faces, ws, y.uvs, y.mats)
@@ -2314,21 +2001,6 @@ if NATIVE:
         a = np.linspace(-math.pi / 2, math.pi / 2, 721)
         return np.interp(x, surf(a, np.full(721, float(z)), o)[:, 0], a)
 
-    @final
-    class Path3:
-        """polyline on a cloth surface with normals: for piping and chains"""
-
-        def __init__(self, ps: F64, ns: F64) -> None:
-            self.points: F64 = ps
-            self.normals: F64 = unit(ns)
-            self.tangents: F64 = unit(np.gradient(ps, axis=0))
-            self.sides: F64 = np.cross(self.tangents, self.normals)
-
-        def shift(self, side: float = 0.0, up: float = 0.0) -> Path3:
-            return Path3(
-                ps=self.points + self.sides * np.asarray(side, float).reshape(-1, 1) + self.normals * up, ns=self.normals
-            )
-
     # section of a gold cord that lies on the cloth, in half widths and heights
     ROUND: Final[Points] = [
         (-1, -0.25),
@@ -2342,15 +2014,10 @@ if NATIVE:
         (1, -0.25),
     ]
 
-    def pipe(x: Mesh, p: Path3, w: float | F64, h: float | F64, ws: Skin = wbody) -> None:
-        v, f, u = tube(p.points, ROUND, np.asarray(w, float) / 2, h, frame=(p.sides, p.normals))
-        u[:, 1] *= np.linalg.norm(np.diff(p.points, axis=0), axis=1).sum() / 0.0017
-        _ = x.add(v, f, ws(v), u)  # uv counts the turns of the gold thread
-
     class GoldLine(NamedTuple):
         """a gold cord on the peplum: its path, width and height"""
 
-        path: Path3
+        path: cloth_trim.CordPath
         width: float
         height: float
 
@@ -2384,18 +2051,10 @@ if NATIVE:
         can be seen fades out into a point"""
         for a in panels:
             for p, w, h in a.lines:
-                ls = arc_param(p.points)
-                t = np.linspace(0, 1, max(12, int(np.linalg.norm(np.diff(p.points, axis=0), axis=1).sum() / 0.0021)))
-                q = Path3(CubicSpline(ls, p.points)(t), PchipInterpolator(ls, p.normals)(t))
+                q = p.sample(.0021, 12)
                 free = ~np.any([b.covers(q.points) for b in panels if b is not a], axis=0)
-                e = np.flatnonzero(np.diff(np.array([0, *free.astype(int), 0]))).tolist()
-                for i, j in zip(e[::2], e[1::2]):
-                    if j - i < 5:
-                        continue
-                    k = np.arange(j - i)
-                    first, last = 1.2 if i else 5.0, 1.2 if j < len(free) else 5.0
-                    thin = 0.05 + 0.95 * np.minimum(1, np.minimum(k / first, k[::-1] / last)) ** 0.6
-                    pipe(x, Path3(q.points[i:j], q.normals[i:j]), w * thin, h * thin, ws=wlow)
+                for portion, taper in q.spans(free, least=5, end=5., overlap=1.2, floor=.05, power=.6):
+                    portion.sew(x, ROUND, w * taper / 2, h * taper, .0017, wlow)
 
     # (share of the way from the inner to the outer edge, z) -> metres
     type Height = Callable[[F64, F64], F64]
@@ -2460,11 +2119,11 @@ if NATIVE:
             return int(np.argmax(wd < w)) if (wd < w).any() else nr
 
         for k in (0, nq - 1):
-            line = Path3(ps[:, k], n[:, k])
+            line = cloth_trim.CordPath(ps[:, k], n[:, k])
             d = np.sign((line.sides * (ps[:, nq // 2] - ps[:, k])).sum())
             for off, narrow, w, tall in ((0.0042, 0.0092, 0.0019, 0.0009), (0.0080, 0.0170, 0.0009, 0.0006)):
                 e = end(narrow)
-                path = Path3(line.points[1:e], line.normals[1:e]).shift(d * off, 0.0001)
+                path = cloth_trim.CordPath(line.points[1:e], line.normals[1:e]).shift(d * off, 0.0001)
                 made.lines.append(GoldLine(path, w, tall))
         return made
 
@@ -2490,7 +2149,8 @@ if NATIVE:
         made = Panel(p, ns)
         up = 0.0031 + pl[-1] * ss(62, 84, 180 - np.abs(g[-1] - 180))
         for o, w, h in ((0.0040, 0.0018, 0.0008), (0.0076, 0.0009, 0.0006)):
-            made.lines.append(GoldLine(Path3(surf(th, lo + o, up), ns[-1]).shift(0, 0.0002), w, h))
+            path = cloth_trim.CordPath(surf(th, lo + o, up), ns[-1]).shift(0, .0002)
+            made.lines.append(GoldLine(path, w, h))
         return made
 
     def peplum(ctx: Ctx, m: Cloths) -> tuple[bpy.types.Object, F64]:
@@ -2563,7 +2223,8 @@ if NATIVE:
             for o, wide, tall in ((0.0, 0.0019, 0.0009), (0.0036, 0.0009, 0.0006)):
                 t = x * (a + o / w)
                 n = unit(corset_point(t, zz, 0.01) - corset_point(t, zz, 0.0))
-                pipe(g, Path3(waist.point(t, zz, 0.0001), n), wide, tall)
+                path = cloth_trim.CordPath(waist.point(t, zz, .0001), n)
+                path.sew(g, ROUND, wide / 2, tall, .0017, wbody)
             for z0 in (1.2165, 1.1745):
                 a = th_c(0.0400, z0)
                 c = waist.point(x * a, z0)
@@ -2601,10 +2262,8 @@ if NATIVE:
         t_ = unit(f(ps, s + 0.002) - f(ps, s - 0.002))
         nn = unit(f(n_all, s))
         a = a * (whole / n) / pitch
-        # even steps round the oval
-        fine = np.linspace(0, TAU, 721)
-        way = lengths(np.stack([a * np.sign(np.cos(fine)) * np.abs(np.cos(fine)) ** 0.88, b * np.sin(fine)], 1))
-        q = np.interp(np.arange(nq) / nq * float(way[-1]), way, fine)
+        loop = cloth_trim.Oval(a, b, nq, powers=(.88, 1.), samples=721)
+        shade = np.repeat(.62 * ss(.45, .95, np.abs(np.cos(loop.angle))), ns)
         for k in range(n):
             t = t_[k]
             m = unit(nn[k] - t * nn[k].dot(t))
@@ -2612,10 +2271,8 @@ if NATIVE:
             g = phase if k % 2 else phase - math.pi / 2 + 0.25
             e = s_ * math.cos(g) + m * math.sin(g)
             h = np.cross(t, e)
-            c = np.sign(np.cos(q)) * np.abs(np.cos(q)) ** 0.88
-            ring = cs[k] + t * (a * c)[:, None] + e * (b * np.sin(q))[:, None]
-            v, fs, u = tube(ring, ngon(ns), r, up=h, closed=True)
-            _ = xs.add(v, fs, wlow(v), u, dk=np.repeat(0.62 * ss(0.45, 0.95, np.abs(np.cos(q))), ns))
+            v, fs, u = loop.wire(cs[k], t, e, h, r, ns, turn_out=False)
+            _ = xs.add(v, fs, wlow(v), u, dk=shade)
 
     def over(ls: Sequence[Point], n: int) -> tuple[F64, F64]:
         """smooth path over the peplum through the places (theta deg, z, metres above the skirt); returns points and
@@ -2632,10 +2289,6 @@ if NATIVE:
         """small gold bead that holds the end of a chain"""
         vs, fs, us = dome(p, n, r, r * 0.95, nu=18, prof=BEAD)
         _ = x.add(vs, fs, wlow(np.repeat(p[None], len(vs), 0)), us)
-
-    def between(a: F64, b: F64, n: int) -> F64:
-        """n points in a straight line"""
-        return np.linspace(a, b, n)
 
     @final
     class Knot:
@@ -2708,7 +2361,7 @@ if NATIVE:
             top = ps[[0, -1]].mean(0)
             low = ps[ps[:, 2].argmin()]
             nm = f"topcord{k}"
-            _ = ctx.chain(nm, "hips", between(top, low, 5), stiff=0.20, damp=0.10, grav=1.0, wind=0.7, radius=0.004)
+            _ = ctx.chain(nm, "hips", np.linspace(top, low, 5), stiff=0.20, damp=0.10, grav=1.0, wind=0.7, radius=0.004)
             # over the gold strands where a bead holds them
             lift = 0.0032 * ss(0.72, 0.94, w)
             lift = lift - 0.0016 * k * (1 - ss(0, 0.3, w)) if k < 2 else lift + 0.0032 * ss(0.28, 0.06, w)
@@ -2722,11 +2375,7 @@ if NATIVE:
                 ps = resample(np.concatenate([e, ps[3:]]), 60)
             vs, fs, us = tube(ps, ngon(8), 0.00118, up=(0, -1, 0))
             y = np.clip((top[2] - vs[:, 2]) / (top[2] - low[2]), 0, 1)
-            r_ = ss(0.0, 0.35, y)
-            ws = {i: x * (1 - r_) for i, x in wlow(vs).items()}
-            for i, ii, ww in ctx.chain_w(nm, y):
-                ws[i] = np.zeros(len(vs))
-                ws[i][ii] = ww * r_[ii]
+            ws = pattern.chain_weights(ctx.chain_w, (nm,), y, base=wlow(vs), mix=ss(0., .35, y))
             _ = os.add(vs, fs, ws, us)
             out = unit(ps[-1] * np.array([1, 1, 0]) + np.array([0, 0.028, 0]))
             stud(gs, ps[-1] - out * 0.0010, out, 0.0030)
@@ -2816,16 +2465,13 @@ if NATIVE:
         t, z = c[:, 0], c[:, 1]
         h = top_shape.waist_xyz(np.radians(t), z, 0.0125)
         nm = "hipcharm"
-        _ = ctx.chain(nm, "hips", between(h[0], h[-1], 4), stiff=0.15, damp=0.08, grav=1.0, wind=0.8, radius=0.005)
+        _ = ctx.chain(nm, "hips", np.linspace(h[0], h[-1], 4), stiff=0.15, damp=0.08, grav=1.0, wind=0.8, radius=0.005)
         n = unit(top_shape.waist_xyz(rad(t[2]), z[2], 0.0225) - h[2] + np.array([0, 0, 0.002]))
         h = h + n * 0.0015  # it hangs from the last link, in front of the cloth
 
         def wc(vs: F64) -> Weights:
-            ws: Weights = {}
-            for i, ii, ww in ctx.chain_w(nm, np.clip((h[0][2] - vs[:, 2]) / (h[0][2] - h[-1][2]), 0, 1)):
-                ws[i] = np.zeros(len(vs))
-                ws[i][ii] = ww
-            return ws
+            t = np.clip((h[0][2] - vs[:, 2]) / (h[0][2] - h[-1][2]), 0, 1)
+            return pattern.chain_weights(ctx.chain_w, (nm,), t)
 
         u = unit(np.array([0, 0, 1.0]) - n * n[2])
         s_ = np.cross(u, n)
