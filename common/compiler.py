@@ -94,7 +94,8 @@ def compile_profile(name,pose=None,dry_run=False,*,reference=None,expressions=Fa
     if reference:
         _shoot(cmd,env,reference,"reference",camera,False)
     from .plates import make
-    boards = make(name, out, bool(reference), expressions)
+    # 标题使用配方显示名，路径和调用标识仍使用包名。
+    boards = make(recipe["label"], out, bool(reference), expressions)
     if bald_head or matrix == "all":
         from .head_sheet import assemble
         _shoot(cmd, env, target, "head_views", camera, False)
@@ -109,7 +110,7 @@ def compile_profile(name,pose=None,dry_run=False,*,reference=None,expressions=Fa
         if direct.resolve() != direct:
             raise ValueError("衣内摄影目录不可重定向")
         direct.mkdir(parents=True, exist_ok=True)
-        boards.append(inside_page(name, out, direct / f"{name}_inside.png"))
+        boards.append(inside_page(recipe["label"], out, direct / f"{name}_inside.png"))
         from .fit_sheet import garment_page
         _shoot(cmd, env, target, "garment_views", camera, False)
         close = BUILD / "_selftest" / "m8"

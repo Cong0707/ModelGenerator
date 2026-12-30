@@ -21,8 +21,8 @@
 - [刚性附件](../common/legs_v8.py)：`followers` 指定部件前缀、`rigid` 指定附件名称前缀、`seat` 支承物和 `clearance_mm` 安装净距。使用真实衣面与腿面求安装方向及俯仰，不需跟着围度反复试深度。
 
 - [花瓣](../common/petal.py)：半宽曲线及正反截面生成闭合曲面，径向二次高度、卷边和沟深可分开调；同一环排也用于珠心、车削和穹顶。[实装](../claude/parts/flower.py)保留材质、缺瓣、种子取样顺序和局部轴向。
-- [抽褶](../common/pleating.py)：积分正弦转角的单位切向，按布长采样；重复边、非等宽褶列、内衬绕序和卷边共用一套面格。[星光裙](../gemini/parts/gemini_skirt.py)与[花穗裙](../claude/parts/skirt.py)各自决定裁区、装配和贴图。
-- [回折与飘带](../common/ribbon_surface.py)：宽度展开、斜裁和 V 口由[花穗](../claude/parts/bow.py)与[星光](../gemini/parts/gemini_ribbon.py)共同调用。回环与垂带使用各自标架，不能只靠翻转法线互换。
+- [抽褶](../common/pleating.py)：积分正弦转角的单位切向，按布长采样；重复边、非等宽褶列、内衬绕序和卷边共用一套面格。[Gemini 裙装](../gemini/parts/gemini_skirt.py)与[Claude裙](../claude/parts/skirt.py)各自决定裁区、装配和贴图。
+- [回折与飘带](../common/ribbon_surface.py)：宽度展开、斜裁和 V 口由[Claude](../claude/parts/bow.py)与[Gemini](../gemini/parts/gemini_ribbon.py)共同调用。回环与垂带使用各自标架，不能只靠翻转法线互换。
 
 ## 工具与后续边界
 

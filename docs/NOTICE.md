@@ -1,18 +1,36 @@
-# 关于这个角色 · About the character
+# 署名与使用边界 · Credits and rights
 
-**代码**：这个目录里的脚本和仓库其他代码一样，按 [MIT](../LICENSE) 许可。
+## 代码与文档
 
-**角色形象**：不属于本项目，也不在 MIT 许可范围内。
+[MIT 许可](../LICENSE)适用于项目代码和说明文字。分发代码或其实质部分时，请保留完整许可、版权声明和免责条款。
 
-- 角色设计出自 ZipZipPipe 的[《AI娘化》](https://www.pixiv.net/artworks/148186519)。作者说明：“方便所有人取用，需要标注作者，不可商用。”
-- 建模时对照的三视图由 [GenderSwapAI](https://genderswapai.com/zh-CN/ai-gijinka/claude) 根据该形象制作。造型还参考了社区里的其他二创画面，它们的权利归各自作者。
+- Copyright (c) 2026 Cong0707 (ModelGenerator Contributors)
+- Copyright (c) 2026 DICE-LAB
 
-**由这些代码生成的她**（模型、贴图、画面），以及 Releases 里的模型文件：本项目制作的部分按 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans) 许可。使用时请署名 ZipZipPipe 和 DICE_LAB，**不要用于商业用途**。这份许可不代替原作者的授权。
+ModelGenerator 在保留上游 DICE-LAB 声明的基础上，独立重构并扩展了项目架构、共享人台、生成与验证工具链及新增角色实现。以下角色资产条款不限制 MIT 许可授予的软件使用权。
+
+## 角色形象与参考资料
+
+Gemini、Claude、DeepSeek 的角色设计和第三方原画不因实现为 Python 配方而转让权利。项目不代表上述品牌或角色权利人，也不把第三方素材作为自己的原创作品授权。
+
+- 形象参考包括 ZipZipPipe 的[《AI娘化》](https://www.pixiv.net/artworks/148186519)。上游对其要求的记录是“方便所有人取用，需要标注作者，不可商用”。使用相应设计请标注 ZipZipPipe 并遵守原作者的最新约定。
+- Claude 的三视图参考来自 [GenderSwapAI](https://genderswapai.com/zh-CN/ai-gijinka/claude)。请保留相关来源和上游署名 **DICE-LAB（DICE_LAB）**。
+- 其他角色设定、插画、截图和社区二创归各自原作者或权利人。参考不等于再发布许可。来源或权限不明时，先向权利人确认。
+
+## 模型、贴图与渲染
+
+由本项目独立生成的角色模型、贴图、渲染、首页插图和发布包中的相应资产，仅就项目有权授权的部分，沿用 [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/deed.zh-hans)。署名 **Cong0707 (ModelGenerator)**，保留适用的上游、原作者与参考来源，提供许可链接并标明修改。**不可商业使用**；分享改编作品须在相同许可条件下进行。该许可不替代第三方授权，也不承诺项目拥有所有角色形象权利。
+
+建议按作品实际来源补全署名，不要把不适用的作者写成该角色的设计者：
+
+> Model & render: Cong0707 (ModelGenerator) · Upstream: DICE-LAB · Character design: [原作者及作品链接] · CC BY-NC-SA 4.0 (project-owned contributions only)
 
 ---
 
-**Code.** The scripts in this folder are under the [MIT licence](../LICENSE), like the rest of the code.
+## English
 
-**The character** does not belong to this project and is not covered by the MIT licence. She was designed by ZipZipPipe ([《AI娘化》](https://www.pixiv.net/artworks/148186519)), who lets everyone use her with credit and not for commercial purposes. The turnaround sheet used for modelling was made by [GenderSwapAI](https://genderswapai.com/zh-CN/ai-gijinka/claude) after that design. Other fan pictures from the community served as references too; the rights in them stay with their authors.
+Code and written documentation are released under the [MIT License](../LICENSE). Credit Cong0707 (ModelGenerator Contributors) and retain the upstream DICE-LAB copyright and permission notices. ModelGenerator independently reworks the architecture, shared character base, production tools and additional character implementations.
 
-**What the code makes of her** (model, textures, pictures) and the model file under Releases: the part made here is licensed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). Credit ZipZipPipe and DICE_LAB, **no commercial use**. This does not replace the permission of the original author.
+The MIT license does not cover the Gemini, Claude or DeepSeek character designs, third-party artwork, or character assets. Credit the applicable creators, including ZipZipPipe for the designs referenced above, GenderSwapAI for the Claude turnaround where applicable, and DICE-LAB (DICE_LAB) for upstream contributions. Rights remain with their respective holders.
+
+For the project-owned portions of generated models, textures, renders and illustrations, credit **Cong0707 (ModelGenerator)**, link to [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), indicate changes, use noncommercially and share adaptations alike. These terms do not replace third-party permissions or limit the MIT grant for the software.

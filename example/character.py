@@ -7,7 +7,7 @@ BODY = Params(skin_tone="warm")
 
 
 def design():
-    return foundation.profile(__package__, BODY)
+    return foundation.profile(__package__[:1].upper() + __package__[1:], BODY)
 
 
 def parameters():

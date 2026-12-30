@@ -42,9 +42,12 @@ def _groom_envelope(guides, skull, length):
     """Filter measured sides independently; never convert missing views into observations."""
     origin, radii = skull[:3], skull[3:]
     samples = guides.get("profile") or []
+    robust = guides.get("robust_fit", False)
     grid = np.linspace(-1.2, length + .2, max(56, int(30 * length)))
     # The smoothing support has physical extent, independent of image resolution.
     sigma = max(.12, min(.34, .052 * length)) / (grid[1] - grid[0])
+    if robust:
+        sigma = max(sigma, min(.48, .085 * length + .13) / (grid[1] - grid[0]))
     reach = int(np.ceil(3.0 * sigma))
     kernel = np.exp(-.5 * (np.arange(-reach, reach + 1) / sigma) ** 2)
     curves = {}
@@ -52,6 +55,8 @@ def _groom_envelope(guides, skull, length):
                      ("gap_xmin", 0), ("gap_xmax", 0)):
         data = {}
         for row in samples:
+            if robust and row.get(key + "_source") == "inferred":
+                continue
             if row.get(key[0] + "_source") == "inferred" or row.get(key) is None:
                 continue
             z = (origin[2] - float(row["z"])) / radii[2]
@@ -60,6 +65,13 @@ def _groom_envelope(guides, skull, length):
                 data[z] = value
         if data:
             loc, val = np.asarray(sorted(data.items())).T
+            if robust and key.startswith("gap_"):
+                # A gap at the crown must not get interpolated through an
+                # unbroken back to a second gap half a metre below it.
+                for row in samples:
+                    if row.get("x_source") != "inferred" and key not in row:
+                        data[(origin[2] - float(row["z"])) / radii[2]] = 0.
+                loc, val = np.asarray(sorted(data.items())).T
             raw = np.interp(grid, loc, val)
             filtered = np.convolve(np.pad(raw, reach, "edge"), kernel / kernel.sum(), "valid")
             curves[key] = (filtered, loc[0], loc[-1])
@@ -180,6 +192,10 @@ def _groom_crown(ctx, part, q, a):
     loose = _groom_ramp(0., min(1.42, length * .62), drop)
     spread = _groom_ramp(.08, .85, u)
     extent, swing, turns = ctx["shape"]
+    if ctx["fit_wave"]:
+        # The measured outer rails already describe the broad waves. Keep
+        # the phase detail, but avoid superimposing a second full excursion.
+        swing *= .82
     wind = ctx["phase"] + (2 - layer) * 1.72
     wave = 2 * np.pi * turns * u + wind
     edge = part["index"] in (0, part["size"] - 1) and part["size"] >= 7
@@ -211,7 +227,7 @@ def _groom_crown(ctx, part, q, a):
     if edge:
         lane += .49 * gap * np.sign(a)
     else:
-        lane *= 1. - .81 * gap
+        lane *= 1. - (.45 if ctx["fit_wave"] else .81) * gap
     sweep = (.08 + .14 * np.sin(wave * .6)) * swing * np.sin(wave) * loose
     envelope = half * (1. + swing * .29 * np.cos(wave + a * 1.84) * loose)
     inset = (2 - layer) * (.055 + .066 * spread)
@@ -221,9 +237,16 @@ def _groom_crown(ctx, part, q, a):
     back = np.clip(measure("ymax", drop, 1.18 + .65 * extent * spread, .87), .74, 5.8)
     front = np.clip(measure("ymin", drop, .23 + .12 * spread, .62), -.5, back - .34)
     depth = .68 * (back - front)
+    if ctx["fit_wave"]:
+        # Outside locks occupy part of the vacated posterior volume.
+        depth *= 1. - .45 * _groom_ramp(.46, .88, u)
     # Share one depth field at a given world X, so projected crossovers on
     # different beds keep their front-to-back order.
     coord = (free_x - .5 * (right - left)) / half
+    if ctx["fit_wave"]:
+        # Smooth bounded depth outside the measured contour; extrapolating
+        # a parabola here sends the outside edges through the near bed.
+        coord = np.tanh(coord) / np.tanh(1.)
     free_y = back - depth * coord ** 2 - (2 - layer) * (.235 + .27 * spread)
     free_y += swing * (.72 * np.cos((wave - wind) * .8 - 2.93 * coord) + .16 * np.sin(phase))
     if edge:
@@ -367,6 +390,12 @@ def _groom_stations(ctx, part, rng):
             reach = (.68 if part["layer"] == 2 else .80) + .095 * np.sin(6 * mid + ctx["phase"])
         if part["index"] == 1 and part["layer"] == 1:
             reach = 1.
+        if ctx["fit_wave"] and ctx["split_drop"] is not None:
+            # Let the centre curtain finish at the observed parting. Do
+            # not squeeze every remaining lock through the last tip.
+            outside = _groom_ramp(.08, .68, abs(mid))
+            inner_end = ctx["split_drop"] + .23 * (reach - .75)
+            reach = (1. - outside) * inner_end + outside * (.42 + .58 * reach)
         end = reach * ctx["length"] / 1.09
     if zone == "back":
         step = .036 if ctx["style"] == "curl" else .055
@@ -422,6 +451,19 @@ def _groom_surface(ctx, spec, q, columns, release):
         # downstream tangent, shear and moving crest into the newborn ribbon.
         grip = _groom_ramp(0., .39, frac)
         grid = release + grip[:, None, None] * (grid - release)
+    at_hem = q[-1] * 1.09 >= ctx["length"] - .20
+    if ctx["tip_turn"] and spec["zone"] == "back" and at_hem and not spec["depth"] and len(grid) >= 16:
+        # Use the terminal arc parameter, not the image row: after the hook
+        # the same height can intersect the lock twice. Translate each entire
+        # cross section together and keep the branch release untouched.
+        n = min(len(grid) // 2, max(8, round(.18 * ctx["length"] / (q[-1] - q[-2]))))
+        tip = grid[-n:]
+        t = np.linspace(0., 1., n)
+        fall = (q[-1] - q[-n]) * 1.09 * skull[5] * ctx["tip_turn"]
+        delta = tip[-1, columns // 2, :2] - tip[-3, columns // 2, :2]
+        direction = _groom_unit(delta) if np.linalg.norm(delta) > 1e-8 else np.array([1., 0.])
+        tip[:, :, :2] += (.52 * fall * t**2)[:, None, None] * direction
+        tip[:, :, 2] += (.48 * fall * t**3)[:, None]
     return grid, twist
 
 
@@ -549,6 +591,8 @@ def generate_hair(guides: dict, style: str = "layered", count: int = 80, seed: i
     A child starts on the final parent row at params.parent_column (same order).
     The sheet count includes all branch segments. Angular bounds are radians except
     on the nape/back, where they are signed fractions of the posterior arc.
+    Optional tip_turn (0..1) bends only free leaves within .2 head radii of the hem;
+    shorter neighbouring leaves do not have room for the same sweep.
     """
     shapes = {"straight": [.49, .042, .83], "layered": [1.09, .174, 1.23],
               "wave": [1.50, .245, 1.59], "curl": [1.83, .293, 2.23],
@@ -586,6 +630,18 @@ def generate_hair(guides: dict, style: str = "layered", count: int = 80, seed: i
                temple=options.get("temple_end"),
                measure=measure, observed=observed, shape=shape, pieces=[], tails={},
                phase=float(rng.uniform(-1.8, 1.8)), parting=float(rng.uniform(-.08, .08)))
+    ctx["fit_wave"] = bool(guides.get("robust_fit") and observed and style == "wave")
+    ctx["tip_turn"] = float(options.get("tip_turn", 0.))
+    if not 0. <= ctx["tip_turn"] <= 1.:
+        raise ValueError("tip_turn must be in [0,1]")
+    ctx["split_drop"] = None
+    if ctx["fit_wave"] and "gap_xmin" in observed:
+        u = np.linspace(.32, .94, 48)
+        gap = measure("gap_xmax", length*u, 0.) - measure("gap_xmin", length*u, 0.)
+        broad = gap > .85
+        starts = np.flatnonzero(broad[:-2] & broad[1:-1] & broad[2:])
+        if len(starts):
+            ctx["split_drop"] = float(u[starts[0]])
     for spec in _groom_plan(int(count), style, rng):
         if spec["zone"] == "tail" and spec["side"] not in ctx["tails"]:
             ctx["tails"][spec["side"]] = _groom_tail(ctx, spec["side"])
@@ -801,6 +857,53 @@ def _projection_prune(mask, cx, yc, r, cropped_stem):
     return mask
 
 
+def _projection_reconnect(rgb, labels, good, sizes, strong, cx, yc, r):
+    """Rejoin locks separated from the crown by ink or a narrow accessory.
+
+    Use original colour components, never dilate the output mask. Test only
+    neighbours of the initial seeds: a sleeve cannot chain into a skirt.
+    """
+    mask = good[labels]
+    if not mask.any():
+        return mask
+    near = ndi.maximum_filter(mask, max(3, round(.24 * r) | 1))
+    contact = np.bincount(labels[near], minlength=len(sizes))
+    boxes = ndi.find_objects(labels)
+    value = rgb.max(axis=2)
+    sample = value[mask & strong]
+    if not len(sample):
+        return mask
+    floor = np.percentile(sample, 15)
+    selected = good.copy()
+    for i in np.flatnonzero((contact > .012*r*r) & (sizes > .06*r*r) & ~good):
+        if i == 0:
+            continue
+        y, x = boxes[i - 1]
+        # Detached central plaques below the jaw are usually clothing.
+        if y.start > yc + r and (x.start < cx < x.stop or x.stop-x.start > 1.65*(y.stop-y.start)):
+            continue
+        local = labels[y, x] == i
+        if np.median(value[y, x][local]) >= floor and (local & strong[y, x]).sum() >= .16*sizes[i]:
+            selected[i] = True
+    # Long locks may emerge again on the far side of an arm. A wider
+    # search is safe only with substantial vertical overlap, a matching
+    # tone and a clear continuation outside the torso, not below the hem.
+    connected = selected[labels]
+    bottom = np.flatnonzero(connected.any(1))[-1]
+    bridge = ndi.maximum_filter(connected, max(3, round(1.25*r) | 1))
+    overlap = np.bincount(labels[bridge], minlength=len(sizes))
+    for i in np.flatnonzero((overlap > .25*sizes) & (sizes > .10*r*r) & ~selected):
+        if i == 0:
+            continue
+        y, x = boxes[i - 1]
+        if y.start >= bottom - .45*r or y.stop <= bottom or x.start < cx < x.stop:
+            continue
+        local = labels[y, x] == i
+        if (local & strong[y, x]).sum() >= .65*sizes[i] and np.median(value[y, x][local]) >= floor:
+            selected[i] = True
+    return selected[labels]
+
+
 def _projection_measure(rgb, name, cfg):
     h, w = rgb.shape[:2]
     support, flat, frame, floor, cx, yc, r, points = _projection_anchor(rgb, name, cfg)
@@ -852,6 +955,8 @@ def _projection_measure(rgb, name, cfg):
         good[1 + votes[1:].argmax()] = True
     good[0] = False
     mask = good[labels]
+    if frame == "body" and cfg.get("reconnect", False) and "seed_points" not in cfg:
+        mask = _projection_reconnect(rgb, labels, good, sizes, strong, cx, yc, r)
     if name != 'top':
         band = np.abs(xx - cx) <= .46 * r
         candidates = np.flatnonzero((mask & band).sum(axis=1) > .42 * r)
@@ -949,7 +1054,7 @@ def _projection_evidence(rgb, mask, view):
                                         coherence=round(float(coherence), 3)))
 
 
-def _projection_profile(views, skull, samples, minimum):
+def _projection_profile(views, skull, samples, minimum, robust=False):
     # Merge only rows observed in a common metric coordinate system. Hidden
     # axes remain explicit priors so the generator can ignore or soften them.
     axes = {}
@@ -989,6 +1094,7 @@ def _projection_profile(views, skull, samples, minimum):
                                       ('y', ('side',), skull[1], skull[4])]:
             score, source = 0., 'inferred'
             left, right = mid - size, mid + size
+            candidates = []
             for name in names:
                 if name not in axes:
                     continue
@@ -999,9 +1105,30 @@ def _projection_profile(views, skull, samples, minimum):
                 extent = np.median(hits[:, 1:3], axis=0)
                 support = min(1., len(hits) / max(1., 2. * radius * v['scale']))
                 quality = v['confidence'] * (.5 + .5 * support)
+                candidates.append((extent, quality, name))
                 if quality > score:
                     left, right = extent
                     score, source = quality, name
+            if robust and axis == "x" and candidates:
+                left, right = mid - size, mid + size
+                # Front and rear often hide opposite sides. Fit each edge
+                # independently, never make the two edges follow one tip.
+                for dim, sign in enumerate((-1., 1.)):
+                    valid = [(sign*(edge[dim]-mid), weight, name) for edge, weight, name in candidates
+                             if sign*(edge[dim]-mid) > 0.]
+                    if not valid:
+                        row[axis + ("min" if dim == 0 else "max") + "_source"] = "inferred"
+                        continue
+                    radii, weights, names_used = zip(*valid)
+                    # A shorter edge is a possible occlusion, not evidence
+                    # that the opposite silhouette ends there as well.
+                    weights = np.asarray(weights) * (np.asarray(radii) / max(radii)) ** 2
+                    fitted = mid + sign * (weights @ radii) / weights.sum()
+                    if dim == 0:
+                        left = fitted
+                    else:
+                        right = fitted
+                    row[axis + ("min" if dim == 0 else "max") + "_source"] = "+".join(names_used)
             row[axis+'min'], row[axis+'max'] = round(float(left), 6), round(float(right), 6)
             row[axis+'_source'], row[axis+'_confidence'] = source, round(float(score), 3)
         if 'back' in axes:
@@ -1024,7 +1151,9 @@ def fit_hair_views(images, height, options):
     Input keys may be any subset of front/side/back/top. In options['views'][name]
     edit framing ('body' or 'portrait'), head_radius_px, crown_y, hem_row, scale,
     cx, cy, mirror, confidence, hair_rgb, seed_points, include/exclude polygons,
-    hue_tolerance_deg, value_tolerance, trim_crown, trim_extensions, prune_bridges.
+    hue_tolerance_deg, value_tolerance, trim_crown, trim_extensions, prune_bridges,
+    reconnect. Set options["robust_fit"]=False for legacy fitting. Recipes
+    without this guide flag replay through their original geometry path.
     Pixel origin is upper left. 'side' faces left; use mirror=-1 for facing right.
     For 'top', cy is the Y=0 row, not a stature measurement. The skull is always
     a proportional estimate unless explicitly supplied; hair can hide its surface.
@@ -1036,6 +1165,7 @@ def fit_hair_views(images, height, options):
         raise ValueError('Only front, side, back, top are supported')
     options = options or {}
     cameras = options.get('views', {})
+    robust = bool(options.get("robust_fit", True))
     views, radii = {}, []
     minimum = float(options.get('min_confidence', .30))
     if not 0 < minimum <= 1:
@@ -1043,7 +1173,7 @@ def fit_hair_views(images, height, options):
     for name, image in images.items():
         cfg = cameras.get(name, {})
         rgb = _projection_rgb(image)
-        v, mask = _projection_measure(rgb, name, cfg)
+        v, mask = _projection_measure(rgb, name, {"reconnect": robust, **cfg})
         views[name] = v
         _projection_evidence(rgb, mask, v)
         if v['framing'] == 'body' and v['confidence'] >= minimum:
@@ -1099,7 +1229,8 @@ def fit_hair_views(images, height, options):
         raise ValueError('profile_samples must be 2..1024')
     return dict(height=height, skull=skull, skull_source='manual' if 'skull' in options else 'estimated',
                 hem_z=float(hem), hem_source=source, views=views,
-                profile=_projection_profile(views, skull, count, minimum), min_confidence=minimum)
+                profile=_projection_profile(views, skull, count, minimum, robust),
+                robust_fit=robust, min_confidence=minimum)
 def _projection_geometry(meshes):
     """Triangulate actual sheets and accumulate area-weighted vertex normals."""
     vertices, triangles, owners = [], [], []
@@ -1982,6 +2113,25 @@ def _row_transport(guide, mesh, view_name, obstacles, strength):
         target = np.flatnonzero(ref[y])
         if min(len(source),len(target))<max(.10*r,4):
             continue
+        if guide.get("robust_fit") and view_name in ("front", "back"):
+            # A gap or an arm cannot send a quantile to the opposite bank.
+            banks = []
+            for sign in (-1., 1.):
+                sa = source[(source - cx)*sign > 0]
+                sb = target[(target - cx)*sign > 0]
+                if min(len(sa), len(sb)) < max(.05*r, 3):
+                    continue
+                a, b = np.quantile(sa, quant), np.quantile(sb, quant)
+                if abs(b[14] - a[14]) <= 1.65*r:
+                    banks.append((a, b))
+            if banks:
+                a, b = (np.concatenate(values) for values in zip(*banks))
+                span = .75*r
+                flow[j] = np.interp(cols, a, span*np.tanh((b-a)/span))
+                if len(banks) == 1:
+                    flow[j, (cols - cx)*(a[0] - cx) < 0.] = 0.
+                support[j] = .5*len(banks)
+            continue
         # Robust gaps: allow a displaced side ponytail, but not an unrelated
         # garment on just one side of a nearly symmetric long hairstyle.
         a,b = np.quantile(source,quant),np.quantile(target,quant)
@@ -2037,6 +2187,13 @@ def transport_cards(cards, guides, options):
         if not v or v["confidence"]<guides["min_confidence"] or not v.get("mask_runs"):
             continue
         change[:,axis],result[name] = _row_transport(guides,mesh,name,blockers,strength)
+    if guides.get("robust_fit"):
+        v = guides["views"].get("front")
+        if v and v["confidence"] >= guides["min_confidence"] and v.get("mask_runs"):
+            dx, result["front"] = _row_transport(guides, mesh, "front", blockers, strength)
+            if result["front"]["usable_rows"]:
+                rear = guides["views"]["back"]["confidence"] if result.get("back", {}).get("usable_rows") else 0.
+                change[:, 0] += (dx - change[:, 0]) * v["confidence"] / (v["confidence"] + rear)
     # Trust region on every longitudinal vertex column; shared boundary pairs
     # are still independently checked by the exact triangle and turn audit.
     offsets, triplets = 0, []

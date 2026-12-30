@@ -18,7 +18,6 @@ if NATIVE:
 
     from common import bl, hairlock, hairlook, toon
     from common.catmull import smoothstep as fade
-    from common.face_v8 import EYE_X, EYE_Z
     from common.groom import iter_sections, write_mesh
     from common.hair_dye import coat, point_field
     from common.mesh_io import positions
@@ -363,8 +362,6 @@ if NATIVE:
     _HAIR = "GEMINI_HAIR_"
     _WASH = "v8_lavender"
     _LINING = "v8_lining"
-    _WEIGHT = "v8_fringe_transmission"
-    _SWITCH = "V8_FringeEnabled"
 
 
     def _lavender(layer):
@@ -477,14 +474,11 @@ if NATIVE:
         return widths
 
 
-    def _mix_clear(net, surface, opaque, amount, *, transmission):
-        """A shadow mask covers clear skin; a transmission mask reveals the skin behind a lock."""
+    def _mix_clear(net, surface, opaque, amount):
         mix = net.n("ShaderNodeMixShader")
-        if transmission:
-            mix.name = "V8_LocalTipMix"
         net.put(mix.inputs[0], amount)
-        net.put(mix.inputs[1 if transmission else 2], opaque)
-        net.put(mix.inputs[2 if transmission else 1], net.n("ShaderNodeBsdfTransparent").outputs[0])
+        net.put(mix.inputs[2], opaque)
+        net.put(mix.inputs[1], net.n("ShaderNodeBsdfTransparent").outputs[0])
         net.put(surface, mix.outputs[0])
 
 
@@ -522,7 +516,7 @@ if NATIVE:
         mask = net.attr("fringe_alpha")
         tint = net.n("ShaderNodeEmission")
         tint.inputs[0].default_value = toon.lin("#A36887")
-        _mix_clear(net, net.n("ShaderNodeOutputMaterial").inputs[0], tint.outputs[0], mask, transmission=False)
+        _mix_clear(net, net.n("ShaderNodeOutputMaterial").inputs[0], tint.outputs[0], mask)
         layer = ctx.mesh("V8_HairShadow", [tuple(v) for v in points], faces, mat,
                          weights="head", outline=0., normals="keep", fine=0)
         layer.visible_shadow = False
@@ -534,93 +528,9 @@ if NATIVE:
                            skin_offset_mm=.105, rays_per_sample=len(rays))
 
 
-    def _transmission(obj, tree, lid):
-        mesh = obj.data
-        x, y, z = positions(mesh).T
-        ax = np.abs(x)
-        if obj.name.startswith("gh_face_locks"):
-            return (.105*fade(0., .012, .084-ax)*fade(0., .020, -y-.025)
-                    *fade(0., .011, .018-np.abs(z-(lid-.006))))
-        u = (ax-EYE_X)/.020
-        brow = fade(0., .009, .012-np.abs(z-(EYE_Z + .031 - .004*u*u)))
-        lash = fade(0., .010, .015-np.abs(z-lid))
-        area = fade(0., .015, .066-ax)*fade(0., .025, -y-.036)
-        area *= .24 + .76*fade(0., .013, ax-.003)
-        area *= fade(0., .030, .062-positions(mesh, "ha")[:, 2])
-        weight = area*np.maximum(.335*brow, .15*lash)
-        # Only probe the candidates; a buried edge needs a little extra transmission.
-        edge = np.empty(len(x), np.float32)
-        mesh.attributes["wd"].data.foreach_get("value", edge)
-        under = np.zeros(len(x))
-        for i in np.flatnonzero(weight):
-            hit = tree.ray_cast((float(x[i]), -.20, float(z[i])), (0., 1., 0.), .20)[0]
-            if hit is not None:
-                under[i] = y[i]-hit.y-.001
-        return weight*(.80 + .20*edge.astype(float) + .56*fade(0., .004, under))
-
-
-    def _through(layer, paint):
-        """Keep the original depth test and cutouts. Real lashes can intercept the UV probe."""
-        net = layer.net
-        layer.mat.name = "V8_ReadThrough_" + layer.source.name
-        surface = bl.shown(net.nt).inputs["Surface"]
-        geo = net.n("ShaderNodeNewGeometry")
-        incoming = hairlook.Val(net, geo.outputs["Incoming"])
-        axes = net.n("ShaderNodeGroup", node_tree=toon.head_axes())
-        front = net.dot(incoming, hairlook.Val(net, axes.outputs["Front"]))
-        amount = net.attr(_WEIGHT)*net.step(front, .30, .90)
-        if paint is not None:
-            inward = net.scale(incoming, -1.)
-            start = net.add(hairlook.Val(net, geo.outputs["Position"]), net.scale(inward, .006))
-            ray = net.ray("V8_FaceProbe", start, inward, .078*net.step(amount, 0., .035),
-                          (("FLOAT", "_face"), ("VECTOR", "UV")))
-            skin, uv = ray.read
-            tex = net.n("ShaderNodeTexImage", image=paint, extension="CLIP")
-            net.put(tex.inputs[0], uv)
-            ink = hairlook.Val(net, tex.outputs["Alpha"])
-            amount = net.min(amount*(1. + ray.hit*skin*(1.42*ink - .82)), .53)
-        switch = net.n("ShaderNodeValue", name=_SWITCH)
-        amount *= hairlook.Val(net, switch.outputs[0])
-        _mix_clear(net, surface, bl.fed(surface), amount, transmission=True)
-
-
-    def set_fringe_enabled(layer, objects, enabled):
-        """Switch the cast and local transparency together, including on a reopened model."""
-        layer.hide_render = layer.hide_viewport = not enabled
-        for obj in objects:
-            if obj.type == "MESH" and _WEIGHT in obj.data.attributes:
-                for slot in obj.material_slots:
-                    mat = slot.material
-                    if mat and mat.node_tree and (switch := mat.node_tree.nodes.get(_SWITCH)):
-                        switch.outputs[0].default_value = float(enabled)
-
-
     def cast_fringe(ctx, head, objects):
-        """One rest-space query surface for the soft cast and the per-lock transmission."""
-        meshes = [o for o in objects if o.type == "MESH"]
-        fringe = [o for o in meshes if o.name.split(".")[0] == "gh_fringe" or o.name.startswith("gh_fringe_")]
+        """Only the cast belongs here; the shared front coat follows after fitting."""
+        fringe = [o.data for o in objects if o.type == "MESH" and o.name.startswith("gh_fringe")]
         if not fringe:
             raise ValueError("Expected fitted fringe meshes in head space")
-        tree = joined_surface((o.data for o in fringe), scale=1.)
-        shadow, stats = _shadow(ctx, head, tree)
-        lid = max((v.co.z for o in meshes if o.name.startswith("head_eyeline_")
-                   for v in o.data.vertices), default=EYE_Z + .015)
-        paint = next((n.image for m in head.data.materials if m and m.node_tree for n in m.node_tree.nodes
-                      if n.name == "FACE" and n.type == "TEX_IMAGE"), None)
-        receivers = fringe + [o for o in meshes if o.name.split(".")[0] == "gh_face_locks"]
-        copies, regions = {}, {}
-        for obj in receivers:
-            weights = _transmission(obj, tree, lid)
-            count = int(np.count_nonzero(weights > 0.))
-            regions[obj.name] = dict(vertices=count, max_weight=round(float(weights.max()), 4))
-            if count:
-                if obj.data.users > 1:
-                    obj.data = obj.data.copy()
-                point_field(obj.data, _WEIGHT, weights)
-                coat(obj, copies, _HAIR, lambda layer: _through(layer, paint), local=True)
-        if not copies:
-            raise ValueError("No front hair material covers the brow or lash region")
-        set_fringe_enabled(shadow, receivers, True)
-        stats.update(regions=regions, lid_z_mm=round(lid*1000., 3), face_uv_probe=paint is not None,
-                     materials=[m.name for m in copies.values()])
-        return shadow, stats
+        return _shadow(ctx, head, joined_surface(fringe, scale=1.))

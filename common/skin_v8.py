@@ -113,6 +113,42 @@ def _output_group() -> bpy.types.ShaderNodeTree:
     return group
 
 
+def _nose_turn(b, axes, uv, pigment, nib):
+    """Optional turn drawing in millimetres of the fixed head atlas, never the eye/mouth offset UV."""
+    from common import toon
+
+    height, width, above, below, contour, wash = nib
+    ms = b.math
+    view = b.n("ShaderNodeNewGeometry").outputs["Incoming"]
+    facing = b.vector_math("DOT_PRODUCT", axes.outputs["X"], view, out=1)
+    tilt = ms("ABSOLUTE", facing)
+    # Let the silhouette take over once the far cheek is no longer behind the nose.
+    gain = ms("MULTIPLY", b.ramp(tilt, .10, .51), b.ramp(tilt, .75, .94, 1., 0.))
+    x0, y0, x1, y1 = value("facedraw", "FULL")
+    v = b.sep(uv)
+    x = ms("ADD", x0, ms("MULTIPLY", x1 - x0, v[0]))
+    x = ms("MULTIPLY", x, ms("SIGN", facing))
+    z = ms("ADD", y0 - height, ms("MULTIPLY", y1 - y0, v[1]))
+
+    # A translucent plane widens into the bridge; no hard painted triangle on a frontal view.
+    drift = ms("SUBTRACT", x, ms("MULTIPLY", .83, z))
+    edge = ms("ADD", 1.52, ms("MULTIPLY", .46, ms("MAXIMUM", z, 0.)))
+    side = ms("DIVIDE", ms("ABSOLUTE", drift), edge)
+    shade = ms("MULTIPLY", b.ramp(side, .12, 1.15, 1., 0.), b.ramp(z, -.75, 1.2))
+    shade = ms("MULTIPLY", shade, b.ramp(z, 1.1, 8.2, .26, 0.))
+    base = b.mix(ms("MULTIPLY", gain, shade), pigment, toon.lin(wash))
+
+    # One asymmetric tapered hook. The tip sits on the ridge, not on the sliding atlas.
+    up = ms("MAXIMUM", z, 0.)
+    down = ms("MAXIMUM", ms("SUBTRACT", 0., z), 0.)
+    phase = ms("ADD", ms("DIVIDE", up, above), ms("DIVIDE", down, below))
+    offset = ms("ADD", .27, ms("MULTIPLY", .61, up))
+    radius = ms("MULTIPLY", width, b.ramp(phase, .04, 1., 1., 0., kind="LINEAR"))
+    gap = ms("SUBTRACT", ms("ABSOLUTE", ms("SUBTRACT", x, offset)), radius)
+    point = ms("MULTIPLY", b.ramp(gap, -.095, .11, 1., 0.), b.ramp(phase, .81, 1., 1., 0.))
+    strength = toon.named(ms("MULTIPLY", gain, point), "NOSE_TURN")
+    return b.mix(strength, base, toon.lin(contour))
+
 def connect(nt: bpy.types.ShaderNodeTree, g: bpy.types.Node, paint: toon.Socket, mask: toon.Socket) -> None:
     """Drive the material from the bound OpusHead and TOON_KEY, including after reload."""
     from common import toon
@@ -161,6 +197,8 @@ def connect(nt: bpy.types.ShaderNodeTree, g: bpy.types.Node, paint: toon.Socket,
     ink = ms("MULTIPLY", mask, ms("SUBTRACT", 1., cap))
     protected = b.mix(ms("MULTIPLY", ink, 0.55), lut, (1, 1, 1, 1))
     _ = setup(g, node_tree=_output_group())
+    if nib := value("face", "nose_turn", None):
+        paint = _nose_turn(b, axes, uv, paint, nib)
     # Ignore UV wrap at the nape; no stray lashes or brows on the scalp.
     b.link(b.mix(cap, paint, toon.lin(value("facedraw", "skin")[0])), g.inputs["Base"])
     b.link(protected, g.inputs["Skin Tint"])

@@ -42,11 +42,14 @@ def prepare(spec, recipe_layers, controls):
     layers["head"]["terminal_fraction"] = .50
     if simple:
         # 不让礼服的跟随件、袖口束紧和鞋筒压痕进入净体。
-        layers.update(human)
+        # A character fitting keeps the authored body, not the costume or its anchors.
+        # The profile supplies bare-body sections; ordinary matrix studies stay canonical.
+        if not (controls.outfit == "underwear" and spec.get("fitted_study", False)):
+            layers.update(human)
+            spec["camera"] = profile(spec["label"], controls)["camera"]
         layers.pop("last_fit", None)
         spec["acceptance"] = dict(expressions=23)
         spec["height"] = controls.height
-        spec["camera"] = profile(spec["label"], controls)["camera"]
     layers["basics"] = _layers(design.CLOTH_SWATCHES, layers.get("basics", {}))
     if source := layers.get("flat"):
         from .illustration import measure

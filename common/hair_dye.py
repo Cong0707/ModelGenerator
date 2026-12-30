@@ -78,3 +78,73 @@ def coat(obj, copies, prefix, paint, *, local=False, mode=None):
         slot.material = copies[key]
         applied = True
     return applied
+
+
+def _veil(mat, recipe, *, outline=False):
+    """One forward layer per front piece, with the original cutouts and shading."""
+    from . import toon
+    net = hairlook.Net(mat.node_tree)
+    if not outline:
+        mat.name = "V8_Fringe_" + mat.name
+        mat.surface_render_method = "BLENDED"
+        mat.use_transparency_overlap = False
+    geo = net.n("ShaderNodeNewGeometry")
+    axes = net.n("ShaderNodeGroup", node_tree=toon.head_axes())
+    view = hairlook.Val(net, geo.outputs["Incoming"])
+    front = net.dot(view, hairlook.Val(net, axes.outputs["Front"]))
+    switch = net.n("ShaderNodeValue", name="V8_FringeEnabled")
+    switch.outputs[0].default_value = 1.
+    amount = net.sat(hairlook.Val(net, switch.outputs[0]))*net.step(front, *recipe["angles"])
+    amount *= net.attr("fringe_window")
+    surface = bl.shown(net.nt).inputs["Surface"]
+    mix = net.n("ShaderNodeMixShader", name="V8_FrontTransmission")
+    clear = net.n("ShaderNodeBsdfTransparent")
+    if outline:
+        # A solid inverted hull would show black instead of the animated eye.
+        # Lift it only under the window, leaving its thickness and rest intact.
+        amount = net.step(amount, .001, .035)
+    else:
+        net.put(clear.inputs[0], recipe["filter"])
+    net.put(mix.inputs[0], amount)
+    net.put(mix.inputs[1], bl.fed(surface))
+    net.put(mix.inputs[2], clear.outputs[0])
+    net.put(surface, mix.outputs[0])
+
+
+def veil(objects, recipe):
+    """A feathered aperture follows the hair, not the pose of a painted brow.
+    The actual animated brows, lids and lashes are visible behind it.
+    """
+    from .catmull import smoothstep
+    from .face_v8 import EYE_X, EYE_Z, EYE_HALF
+    from .mesh_io import positions
+
+    meshes = {o.name: o for o in objects if o.type == "MESH"}
+    brow, lid = recipe["transmission"]
+    if not 0. <= min(brow, lid) <= max(brow, lid) < 1.:
+        raise ValueError("Front transmission must be between zero and one")
+    copies, outlines = {}, {}
+    for name in recipe["objects"]:
+        obj = meshes[name]
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+        x, y, z = positions(obj.data, "rest").T
+        dx, dz = np.abs(x), z - EYE_Z
+        t = (dx-EYE_X)/(1.2*EYE_HALF)
+        field = smoothstep(.023, .045, -y)*smoothstep(.076, .054, dx)
+        field *= (.66 + .34*smoothstep(.002, .014, dx))*smoothstep(-.008, .009, dz)
+        arch = smoothstep(.018, .006, np.abs(dz - recipe["arch"] + .002*t*t))
+        lash = smoothstep(.015, .005, np.abs(dz - recipe["lash"]))
+        point_field(obj.data, "fringe_window", field*np.maximum(brow*arch, lid*lash))
+        if not coat(obj, copies, recipe["material"],
+                    lambda layer: _veil(layer.mat, recipe), local=True):
+            raise ValueError(f"No front material on {name}")
+        for slot in obj.material_slots:
+            source = slot.material
+            if not source or not source.name.startswith("LINE_"):
+                continue
+            if source not in outlines:
+                outlines[source] = source.copy()
+                _veil(outlines[source], recipe, outline=True)
+            slot.link = "OBJECT"
+            slot.material = outlines[source]

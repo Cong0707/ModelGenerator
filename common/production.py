@@ -114,11 +114,14 @@ def assemble(spec, recipe, name: str, pose: str, out: Path, *, matrix=False, hea
         p.run(pelvis.release, rig, tuple(p.ctx.objs))
         if not fitting_room and hasattr(recipe,"before_expression"):
             recipe.before_expression(p,rig)
+        if params.hair and (fringe := spec.get("fringe")):
+            from . import hair_dye
+            p.run(hair_dye.veil, tuple(p.ctx.objs), fringe)
         menu = p.run(ex.install)
         labels = [e.name for e in ex.expressions()]
         if not menu or len(set(labels))!=23:
             raise RuntimeError("原生菜单不完整")
-        if fitting_room:
+        if fitting_room and not spec.get("fitted_study", False):
             foundation.present(p, rig, menu, pose)
         else:
             recipe.present(p, rig, menu, pose)

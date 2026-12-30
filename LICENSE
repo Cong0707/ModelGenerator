@@ -1,10 +1,16 @@
 MIT License
 
+Copyright (c) 2026 Cong0707 (ModelGenerator Contributors)
 Copyright (c) 2026 DICE-LAB
 
-This licence covers the code of the whole repository. It does not cover
-- the fonts in comp/fonts/: SIL Open Font License 1.1, see comp/fonts/OFL.txt
-- the character that char/ draws: see char/NOTICE.md
+ModelGenerator independently reworks and extends the architecture, shared
+character base, toolchain and additional character implementations. The
+upstream copyright notice above is retained for the DICE-LAB code.
+
+This license applies to the software and its documentation. It does not
+license third-party character designs, reference art, or rendered and
+generated character assets. For attribution and asset terms, see
+docs/NOTICE.md.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

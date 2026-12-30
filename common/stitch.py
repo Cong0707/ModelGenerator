@@ -92,6 +92,10 @@ def smooth(ps: Way, n: int = 12) -> F64:
 
 # Triples run from the groove through the thread body to the lit ridge.
 _THREADS = section("stitch")
+if not _THREADS:
+    # Plain clothes can use the pattern cutter without a custom embroidery chart.
+    from common.drafting import needlework
+    _THREADS = needlework({})
 SPAN: Final[float] = _THREADS["SPAN"]
 GOLD: Final[Thread] = _THREADS["GOLD"]
 GOLDW: Final[Thread] = _THREADS["GOLDW"]

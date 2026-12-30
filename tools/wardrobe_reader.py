@@ -70,24 +70,59 @@ def components(mask, minimum):
 
 
 def foreground(rgba, manual):
-    """Do not fill holes: visible background between locks or under a fold is not a highlight."""
+    """Keep background gaps, including enclosed ones, unless there is material evidence."""
     alpha = rgba[:, :, 3]
     if manual is not None:
         return manual & (alpha >= 128), "人工前景 ∩ 可见像素"
     if np.mean(border(alpha) < 128) > .4:
         raw, method = alpha >= 128, "透明底，alpha ≥ 128"
     else:
-        rim = border(rgba[:, :, :3]).astype(np.int16)
+        rgb = rgba[:, :, :3]
+        rim = border(rgb).astype(np.int16)
         bg = np.median(rim, axis=0).astype(np.int16)
         noise = np.percentile(np.abs(rim - bg).max(axis=1), 75)
         if noise > 16:
             raise ValueError("边缘不是稳定的纯色底，请用 --front-mask 标注人物")
+
+        def distance(color):
+            delta = np.zeros(alpha.shape, np.int16)
+            for c in range(3):
+                np.maximum(delta, np.abs(rgb[:, :, c].astype(np.int16) - color[c]), out=delta)
+            return delta
+
+        delta = distance(bg)
+        support = alpha >= 128
+        method = "边界中位"
+        # A matte around a different paper colour has a second, rectangular rim.
+        # Demand evidence on all four sides; never treat a person's bounding box as paper.
+        inside = support & (delta > max(2, noise + 2))
+        if inside.any():
+            l, t, r, b = bounds(inside)
+            if l and t and r < alpha.shape[1] and b < len(alpha) and inside[t:b, l:r].mean() > .90:
+                paper = rgb[t:b, l:r]
+                inner = np.median(border(paper), axis=0).astype(np.int16)
+                sides = (paper[0], paper[-1], paper[:, 0], paper[:, -1])
+                if all((np.abs(side - inner).max(axis=1) <= 2).mean() > .90 for side in sides):
+                    bg, method = inner, "外框内四边一致的纸底"
+                    delta = distance(bg)
+                    support[:t] = support[b:] = False
+                    support[:, :l] = support[:, r:] = False
+                    noise = np.percentile(border(delta[t:b, l:r]), 75)
         threshold = max(8, int(noise) + 6)
-        raw = np.zeros(alpha.shape, bool)
-        for c in range(3):
-            raw |= np.abs(rgba[:, :, c].astype(np.int16) - bg[c]) > threshold
-        raw &= alpha >= 128
-        method = f"边界中位 RGB {bg.tolist()}，至少一通道相差 > {threshold}"
+        raw = support & (delta > threshold)
+        method += f" RGB {bg.tolist()}，至少一通道相差 > {threshold}"
+        # Only restore enclosed islands with evidence of a different material.
+        # Exact paper-colour gaps (including between locks) and alpha holes stay out.
+        holes = ndi.binary_fill_holes(raw) & ~raw & support
+        if holes.any():
+            labels, count = ndi.label(holes)
+            area = np.bincount(labels.ravel())
+            different = np.bincount(labels[delta > noise + 2], minlength=count + 1)
+            keep = different > area / 2
+            keep[0] = False
+            recovered = keep[labels]
+            raw |= recovered
+            method += f"，按底噪复核封闭浅色区，恢复 {int(recovered.sum())}px"
     labels, count = ndi.label(raw, np.ones((3, 3), bool))
     if not count:
         raise ValueError("未找到可见前景，请检查背景或 --front-mask")
@@ -558,6 +593,77 @@ class Reader:
         self.notes.append("未测裙装；仅选取不同于头区的躯干色带，不由其下缘推腰位。")
         return cloth
 
+    def tiered_skirt(self, fit):
+        """Refine an accepted flare only: buried waist, front panel, main field, border.
+        Both halves must independently support three persistent material changes.
+        A mere trouser fork or bright patch must never create a skirt fit.
+        """
+        waist, hem, line, left, right = fit
+        k = max(2, round(.008 * self.H))
+        radius = max(2, round(.032 * self.H))
+        mid = int(self.axis)
+        if mid < radius or mid + radius > self.rgb.shape[1]:
+            return None
+        start = self.top + round(.26 * self.H)
+        stop = min(self.sole - k, hem + round(.095 * self.H))
+        # Follow the broad curtain until the centre splits and both legs persist.
+        width = self.right - self.left
+        legs = self.fg[hem:stop] & (abs(self.xx) < .145 * self.H)
+        side = [np.sum(legs & region, axis=1) for region in (self.xx < 0, self.xx > 0)]
+        fork = (width[hem:stop] == 0) & (np.minimum(*side) > .012 * self.H)
+        gaps = np.flatnonzero(np.diff(fork, prepend=False, append=False)).reshape(-1, 2)
+        edge = next((hem + int(a) for a, b in gaps if b - a >= k), None)
+        if edge is None or edge - waist < 8 * k:
+            return None
+        if edge > hem and np.mean(width[hem:edge] > 0) < .9:
+            return None
+        strip = self.rgb[:edge, mid-radius:mid+radius].reshape(edge, 2, radius, 3)
+        tones = np.median(strip, axis=2)
+        # Traverse the same central material upwards from the original narrow
+        # cross-section. Smooth short ink lines, not the position of the seam.
+        seed = np.median(tones[waist:waist+k], axis=0)
+        delta = np.abs(tones - seed).max(axis=2)
+        near = ndi.median_filter((delta < 56).all(axis=1), size=k | 1)
+        runs = np.flatnonzero(np.diff(near, prepend=False, append=False)).reshape(-1, 2)
+        panel = next(((int(a), int(b)) for a, b in runs if start <= a < waist - k and waist + k < b < edge - 4*k), None)
+        if not panel:
+            return None
+        belt, split = panel
+        if np.mean(width[belt:waist] > 2 * radius) < .92:
+            return None
+        # The lower border must be separately visible beneath the second fabric.
+        field = np.median(tones[split+k:edge-2*k], axis=0)
+        changed = (np.abs(tones - field).max(axis=2) > 56).all(axis=1)
+        runs = np.flatnonzero(np.diff(ndi.median_filter(changed, size=k | 1),
+                                      prepend=False, append=False)).reshape(-1, 2)
+        border_y = next((int(a) for a, b in runs if a > split + 2*k and b >= edge - k and b-a >= k), None)
+        if border_y is None or edge - border_y < 2 * k:
+            return None
+        for y in (belt, split, border_y):
+            # Offset both windows to allow a curved edge to cross the two halves at
+            # slightly different rows, still requiring contrast on each side.
+            before = np.median(tones[y-2*k:y-k], axis=0)
+            after = np.median(tones[y+k:y+2*k], axis=0)
+            if np.any(np.abs(after - before).max(axis=1) < 56):
+                return None
+        # Recompute the broad witness on the full lower third (including trim).
+        rows = np.arange(edge - (edge - belt) // 3, edge)
+        drift = np.abs(self.right[rows] + self.left[rows] - 2 * self.axis)
+        # The provisional fit can end partway down a curved hem. Use paired
+        # support over the refined range, not that cropped width, as the scale.
+        supported = width[rows] - drift
+        paired = width[rows] <= 1.24 * supported
+        if paired.sum() < max(k, len(rows) // 5):
+            return None
+        reach = np.percentile(supported[paired], 75)
+        good = rows[paired & (width[rows] >= .82 * reach) & (width[rows] <= 1.24 * reach)]
+        if len(good) < max(k, len(rows) // 5):
+            return None
+        line = int(good[np.argmin(abs(width[good] - np.percentile(width[good], 96)))])
+        self.notes.append(f"双侧中央布色分层：腰口 y={belt}，前叠片至 y={split}，"
+                          f"主裙至 y={border_y}，饰边至两腿分开 y={edge}；只量可见投影。")
+        return (belt, edge, line, int(self.left[line]), int(self.right[line])), split, border_y
+
     def outfit(self):
         manual = "skirt" in self.masks
         if manual:
@@ -566,13 +672,20 @@ class Reader:
             fit = auto_skirt(self.rgb, self.fg, (self.left, self.right), self.axis, self.top, self.H)
             if fit:
                 fit = self.hem_transition(fit)
+        tiers = self.tiered_skirt(fit) if fit and not self.assisted else None
+        if tiers:
+            fit, split, border_y = tiers
         upper = lower = trim = np.zeros_like(self.fg)
         if fit:
             waist, hem, line, left, right = fit
             lower = self.core & (abs(self.xx) < .45 * (right - left))
             lower[:waist] = False
             lower[hem:] = False
-            if "trim" not in self.masks:
+            if tiers:
+                trim = lower.copy()
+                trim[:border_y] = False
+                lower[:split] = False
+            elif "trim" not in self.masks:
                 trim = self.trim(self.masks.get("skirt", lower), waist, hem)
                 if not manual:
                     waist, hem, line, left, right = self.separate_hem(fit, lower, trim)
@@ -584,6 +697,12 @@ class Reader:
                         y0=waist, y1=hem)
             self.record("hem_width", round((right - left) / self.H, 6), method, confidence,
                         y=line, x0=left, x1=right)
+            if tiers:
+                self.evidence["skirt_length"].update(panel_end_y=split, border_start_y=border_y,
+                    method="连续扩摆、双侧布色转折与下方分腿交叉复核")
+                radius = round(.032 * self.H)
+                for y, name in ((split, "panel"), (border_y, "border")):
+                    self.line((self.axis - radius, y, self.axis + radius, y), name, "gold")
             self.line((left, waist, right, waist), "waist", "gold")
             self.line((left, line, right, line), "width", "gold")
             self.line((self.axis, waist, self.axis, hem), "length", "gold")
@@ -597,11 +716,18 @@ class Reader:
         upper = self.masks.get("top", upper)
         lower = self.masks.get("skirt", lower)
         trim = self.masks.get("trim", trim)
-        self.palette("top", upper)
+        if tiers:
+            # A head-colour path may flood every pale fold, so keep the central
+            # bodice for swatching. Retain the stricter mask for accessory search.
+            bodice = self.core & (abs(self.xx) < .073 * self.H) & (self.yy >= .18)
+            bodice[max(0, waist - round(.008 * self.H)):] = False
+            self.palette("top", bodice)
+        else:
+            self.palette("top", upper)
         cloth = lower if manual else lower & ~self.hanging
         self.palette("skirt", cloth & ~trim)
         self.palette("trim", trim)
-        self.sleeves(upper)
+        self.sleeves(upper, waist if tiers else None)
         self.mounts(upper, lower)
 
     def selected(self, name, observations=None):
@@ -670,7 +796,20 @@ class Reader:
                 self.notes.append(f"{name} 框 {(x0, y0, x1, y1)} 内未见独立边界，请改用遮罩。")
         return result
 
-    def sleeve_materials(self, upper):
+    def sleeve_materials(self, upper, waist=None):
+        # A separately observed waistband supplies a fabric witness even when the
+        # head palette leaks into the bodice. Test the proximal arms independently
+        # of the cuffs and hands; do not extend the sample through the skirt.
+        if waist is not None:
+            k = max(2, round(.008 * self.H))
+            rows = slice(waist - 4*k, waist - k)
+            core = self.clear[rows] & self.core[rows] & (abs(self.xx) < .032 * self.H)
+            if core.sum() >= 24:
+                seed = mode_color(self.rgb[rows][core])
+                side = self.fg & (abs(self.xx) > .062 * self.H) & (self.yy > .18) & (self.yy < .355)
+                same = np.zeros_like(side)
+                same[side] = np.abs(self.rgb[side] - seed).max(axis=1) < 40
+                yield ndi.binary_fill_holes(same) & side
         # Compare two independent hypotheses: same fabric as the bodice, or a colour
         # represented on both lateral arms. Long hair must not provide either vote.
         search = self.fg & (self.yy < .47)
@@ -743,15 +882,17 @@ class Reader:
                                      center_srgb="#%02X%02X%02X" % tuple(self.rgb[cy, cx])))
         return sections
 
-    def sleeves(self, upper):
+    def sleeves(self, upper, waist=None):
         manual = "sleeve" in self.masks or bool(self.boxes["sleeve"])
         if manual:
             groups = list(self.sleeve_materials(upper)) if self.boxes["sleeve"] else None
             sections = self.sections(self.selected("sleeve", groups), True)
         else:
             pairs = []
-            for region in self.sleeve_materials(upper):
+            for region in self.sleeve_materials(upper, waist):
                 items = self.sections(region, False)
+                if waist is not None:
+                    items = [s for s in items if s["y"] < waist]
                 pairs.extend((a, b) for a in items for b in items if a["x"] < self.axis < b["x"]
                              and abs(a["y"] - b["y"]) <= .065 * self.H
                              and abs(a["x"] + b["x"] - 2 * self.axis) <= .095 * self.H

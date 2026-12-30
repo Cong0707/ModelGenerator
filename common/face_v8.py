@@ -40,15 +40,20 @@ def lid_bounds(u, side):
 def orbit_y(x, z):
     """Undisturbed globe carrier shared by the skin recess and the optical stack."""
     dx, dz = np.abs(x) - EYE_X, z - EYE_Z
-    # The physical limbus is a single tilted plane. Blend to the curved canthal
-    # support *outside* the iris: the centre-to-rim chord must retain full sag.
+    # Continue to the canthal supports outside the limbus.
     lateral = np.maximum(np.abs(dx+IRIS_INSET)-IRIS_X, 0.)
     # Recess the whole assembly, including the lids carried by the same skin.
     origin, recess, x_slope, z_slope, curvature = _ORBIT
     if isinstance(curvature, (list, tuple)):
         nasal, temporal = curvature
         curvature = np.where(dx + IRIS_INSET < 0., nasal, temporal)
-    return origin + recess + x_slope*dx + z_slope*dz + curvature*lateral*lateral
+    carrier = origin + recess + x_slope*dx + z_slope*dz + curvature*lateral*lateral
+    if roll := _CONFIG.get("globe_roll"):
+        # A rounded scleral shelf with bounded slope, shared by the seat and lids.
+        # Its centre-to-rim rise is deducted from the pigment bowl, not the lens.
+        r2 = iris_r2(x, z)
+        carrier += roll*r2/(.65 + .35*r2)
+    return carrier
 
 
 def iris_r2(x, z):
@@ -635,7 +640,8 @@ if NATIVE:
         separate = nodes.new("ShaderNodeSeparateXYZ")
         ramp = nodes.new("ShaderNodeMapRange")
         ramp.interpolation_type = "SMOOTHSTEP"
-        ramp.inputs["To Max"].default_value = 0.55
+        edge, centre, shoulder = _CONFIG.get("canopy", (.55, .24, .29))
+        ramp.inputs["To Max"].default_value = edge
         clear = nodes.new("ShaderNodeBsdfTransparent")
         tint = nodes.new("ShaderNodeEmission")
         tint.inputs[0].default_value = _CONFIG["shadow_tint"]
@@ -646,8 +652,8 @@ if NATIVE:
         across = nodes.new("ShaderNodeMapRange")
         across.interpolation_type = "SMOOTHSTEP"
         across.inputs["From Min"].default_value=.07
-        across.inputs["From Max"].default_value=.29
-        across.inputs["To Min"].default_value=.24
+        across.inputs["From Max"].default_value=shoulder
+        across.inputs["To Min"].default_value=centre
         across.inputs["To Max"].default_value=1.
         axis=nodes.new("ShaderNodeMath")
         axis.operation="SUBTRACT"

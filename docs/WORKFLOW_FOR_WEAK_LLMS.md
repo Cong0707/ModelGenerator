@@ -35,6 +35,8 @@ python tools/purity_audit.py --root . --out .build/analysis/clean
 
 ## 3. 发片控制
 
+需要的是可驱动整头而不是测量草模时，使用[分层卷发与服饰上手例](M12_WAVES_AND_CLOTH.md)，不要拉长短发模板或直接搬入拟合网格。
+
 `straight / layered / wave / curl / high_twins / low_twins / ponytail` 共用发冠、弧长框架和分支代码。先按 `--sheet` 拆图，也可以传 `--back-img`、`--side-img`、`--front-img`、`--top-img`。用 `--options` 读一个 JSON 对象；[十组样例](hair_cases.md) 每节的代码块即单组完整选项；另存到本地构建目录后传给工具，不要把整篇文档当作参数。
 
 1. 在 `views.<视角>` 设 `cx`（像素中轴）、`cy`（Z=0 的像素行，顶视为 Y=0）、`scale`（px/m）、`mirror`、`framing`（body/portrait）、`seed_points`、`include` / `exclude` 像素多边形。发冠严重被挡时补 `crown_y`、`head_radius_px` 和实际可见范围。

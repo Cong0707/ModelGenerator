@@ -2,6 +2,27 @@
 
 项目只有 [主入口](../main.py)。`build` 在工厂空场景内构造角色、安装菜单和骨权、打包，常规照片另开进程读取刚保存的工程。内层对照不调用装配代码。各角色的画师与几何标定均在各自的 `character.py` 中；摄影记录是输出，不用于描述角色。
 
+## 首次制作与本地检查
+
+先按[快速上手](../README.md#快速上手)安装命令行和宿主依赖。Windows 上建议在同一个 PowerShell 里运行构建。命令行与 Blender 内置 Python 分离：前者读配方、调宿主，后者在工厂空场景制模，随后由单独进程重开工程。宿主包应匹配其 Python ABI，避免向系统安装目录写依赖。
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = "1"
+$env:OMP_NUM_THREADS = "1"
+foreach ($name in @("example", "gemini", "claude", "deepseek")) {
+    $lib = ".build/$name/deps/addons/modules"
+    if (!(Test-Path -LiteralPath $lib)) {
+        py -3.13 -m pip install --only-binary=:all: --no-deps --no-compile --target $lib -r requirements-native.txt
+    }
+}
+```
+
+- 首次构建的纹理开销高于复用缓存。逐条启动 `build`，避免相机进程争用显存。
+- 未改参数的常服写入 `.build/<角色>/`；带参数的试装写入独立子目录，长参数集用短标识。以 `build --dry-run` 报告的 `location` 为准。
+- `assembly.json` 记录实际量体、相机和装配顺序，`native_calls.json` 记录调用路径和源摘要，`body_evidence.json` 是成装后的几何量测。它们是本地输出，不是源码配置。
+- `--reference` 只在明确提供有权使用的工程时做同镜对照；摄影在内存中进行，不写回参照工程。
+- 本文指向本地生成目录的链接仅供完成对应构建后使用；仓库首页插图独立存放在 `docs/images/`。
+
 ## 成装实测、独立裤口与开髋验收
 
 1. 用 `python main.py build example --matrix fit` 生成[解剖与切面板](../.build/example/debug_matrix/anatomy_m9_closeup.png)，同一位无发、穿运动上衣与短裤的人台拍摄四向全身、四向肩腰至膝、六个髋腿视角以及骨架动作。球面描边不计入尺寸。
@@ -54,8 +75,8 @@ python main.py build claude --inside
 - 角色差量集中在入口中：先改顶部 `BODY`，再按需查看 [example](../example/character.py)、[gemini](../gemini/character.py)、[claude](../claude/character.py) 的 `parameters()` 映射。例如 `"toon": ART_TOON` 指向该文件的材质差量；不再给每个角色复制骨架和菜单。[数学配方](M9_RECIPES.md)说明如何改发束、眼口、衣饰和鞋履。新增分区时用 `ART_` 加分区名大写定义字典常量，映射键使用小写。无需增加子包。
 - [装配器](../common/production.py) 首先统一创建头、手和躯干，角色回调加入发束和可拆卸外装；[收尾工艺](../common/foundation.py) 必须经过腰胯、真实足形、连续颈面和常驻运动打底。不是将已做好的成品当源文件再修，也没有第二个人台。
 - `p.detail` 注册外装。按实际对象归层，不假设一次操作只往列表末尾追加。`tailor(ctx)` 可以登记绑定后量体；此时已精修腕部并生成打底。只能放量外装及其附属物。
-- 花穗在[衣装入口](../claude/parts/top.py)声明支承组；[外衣余量](../common/garment_allowance.py)沿腰腕射线、袖口折返和肩胸支承迭代。星光[荷叶与裁片](../gemini/parts/gemini_skirt.py)在制版时处理起伏，[掌腕融合](../common/complexion.py)只混合材质与内侧墨线。
-- 默认日常装、星光和花穗的站高分别为 1.700、1.665、1.723 米。`measurement.heads` 为脚底至头顶 / 头顶至颏，`head_draft_scale` 从[绑定态颅骨](../common/placement.py)解得。参照使用新版同一相机，不缩放原件或配准；不同站高的原始图差不能用作等值重构的误差基线。
+- Claude 在[衣装入口](../claude/parts/top.py)声明支承组；[外衣余量](../common/garment_allowance.py)沿腰腕射线、袖口折返和肩胸支承迭代。Gemini [荷叶与裁片](../gemini/parts/gemini_skirt.py)在制版时处理起伏，[掌腕融合](../common/complexion.py)只混合材质与内侧墨线。
+- Example、Gemini、Claude、DeepSeek 的站高分别为 1.700、1.665、1.723、1.600 米。`measurement.heads` 为脚底至头顶 / 头顶至颏，`head_draft_scale` 从[绑定态颅骨](../common/placement.py)解得。参照使用新版同一相机，不缩放原件或配准；不同站高的原始图差不能用作等值重构的误差基线。
 - [体型](../common/mass.py)、[姿态](../common/posture.py)、[身段](../common/stature.py)、[颅骨耳廓](../common/cranium.py)、[中庭与眼角](../common/features.py) 共同作用于原始绑定空间。[落地](../common/fitting.py) 处理真实网格、每个绝对形态键、骨端和动态链；相对偏移取变形后两端的差。最后只校准米制站高和地面。
 - [颈肩](../common/cervical.py) 将躯干 192 列直接延续到斜方肌和颅底，肩带在这个实际曲面上采样。[骨盆](../common/pelvis.py) 常驻有权重的四边面桥片，三道接边与腰和腿共位、共享权重，不等于把全身焊成单个网格。[赤足](../common/feet.py) 接入同一双腿；正式鞋姿在[鞋腔适配](../common/footfit.py) 中保留足弓、脚趾及甲床。
 - [皮肤](../common/complexion.py) 保留图集细节和光照，颅底用枕部过渡色连接后颈。无发正侧背、前后斜、顶视和耳部局部实拍直接重开保存的工程；[摄影器](../common/photography.py) 在原生保存后从原始点列逐格换参数，不拿上一格叠加，也不改回已保存的工程。
@@ -72,8 +93,8 @@ python main.py build claude --inside
 |虹膜、睫毛、开口|[光学和睫束](../common/face_v8.py)、[眼睑](../common/eyemotion_v8.py)、[唇袋与牙舌](../common/oralmotion_v8.py)|三套都生成实体角膜、虹膜和眼口。冷淡眼裂由睑缘曲线定义，不以预设眨眼代替；左右眼可有不同颜料。|
 |肤色与菜单|[画师](../common/facedraw.py)、[双通道图集](../common/atlas.py)、[绑定](../common/expressions.py)|入口先选艺术表，再配置画师。实体口型不再重复画静态口线。|
 |指节、掌肉、手腕|[静息手型](../common/hand_rest.py)、[掌网](../common/handnet.py)、[造手](../common/hands.py)、[腕与甲](../common/hands_v8.py)|统一造手器先制作带权重的掌面和指甲，装配时统一使用连续腕。后置修形跟随绑定骨。|
-|颈、肩、腰和腿|[躯干](../common/body.py)、[臂根](../common/shoulders_v8.py)、[腰胯](../common/form_v8.py)、[腿](../common/legs_v8.py)|示例直接穿在精修身形上；星光角色先做独有衣片，再让衣片随身体变形。花穗的外装只做裙服与长靴，身体和五趾足由公共人台生成。|
-|脚背、鞋头和地面|[鞋面](../common/shoes.py)、[鞋楦](../common/shoelast_v8.py)|基础公模直接续接足部与趾甲；星光角色加定制带扣、厚底与腿饰。长靴不强制复用短鞋轮廓。|
+|颈、肩、腰和腿|[躯干](../common/body.py)、[臂根](../common/shoulders_v8.py)、[腰胯](../common/form_v8.py)、[腿](../common/legs_v8.py)|示例直接穿在精修身形上；Gemini 先做独有衣片，再让衣片随身体变形。Claude 的外装只做裙服与长靴，身体和五趾足由公共人台生成。|
+|脚背、鞋头和地面|[鞋面](../common/shoes.py)、[鞋楦](../common/shoelast_v8.py)|基础公模直接续接足部与趾甲；Gemini角色加定制带扣、厚底与腿饰。长靴不强制复用短鞋轮廓。|
 |发冠、分束与转面|[导轨与挂链](../common/groom.py)、[发片](../common/hairsheet.py)、[转面与贴合](../common/strand_math.py)、[分叉和弯带](../common/hairfan.py)|共用分缝、引导、截面和动态链；不同的疏密、控制柄、贴合面与染色由各自造型决定。|
 |服装触感|[画笔](../common/fabric_paint.py)、[缝线](../common/stitch.py)、[双色染料](../common/cloth_dyes.py)、[双层衣片](../common/cloth_panels.py)|织纹、浮雕、接缝与放褶用同一批几何和画布原语。具体花稿、色值及分槽计划在角色包内。详见[部件索引](M10_COMPONENTS.md)。|
 |骨架与动态链|[装配上下文](../common/rig.py)、[链](../common/rig.py)、[绑定](../common/rig.py)、[抬臂校正](../common/raise_psd.py)|人物均从一份 `Ctx` 进入，动态链随所需发量、衣裙和饰物追加。|
