@@ -106,23 +106,13 @@ def fit_portrait(ctx, form):
     def move(points):
         return portrait_points(points, form)
 
-    def lower_lid(points):
-        # 下睑为正反两片封合的窄带。混合眨眼和颊提时只让背片中段退让，
-        # 保留可见笔锋、两端与眼角处的封口，避免后层压入弯曲的下眶。
-        from common.catmull import smoothstep as ease
-        rear = points[len(points)//2:]
-        x = abs(rear[:, 0])
-        rear[:, 1] -= .19*ease(29., 41., x)*ease(51., 45., x)
-        return move(points)
-
     for obj in ctx.objs:
         if obj.name == "head" or obj.name.startswith((
-            "head_eye_", "head_eyeline_", "head_iris_", "head_cornea_", "head_crease_",
+            "head_brow_", "head_eye_", "head_eyeline_", "head_iris_", "head_cornea_", "head_crease_",
             "head_lash_", "head_lower_lash_", "head_lowerline_", "head_outer_return_",
             "head_oral", "head_teeth", "head_tongue",
         )):
-            transform = lower_lid if obj.name.startswith("head_lowerline_") else move
-            top_geo.remap_mm(obj, transform, tolerance=1.e-6)
+            top_geo.remap_mm(obj, move, tolerance=1.e-6)
 
 
 def _lip_masks(mesh, oral, count):

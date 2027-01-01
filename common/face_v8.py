@@ -78,12 +78,26 @@ def _tuft_positions(lower):
     return tuple(row[0] for row in rows)
 
 
-def grid(ctx, front_y, name, material, x, z, offset, uv, *, reverse=False, fixed_y=None, keep=None, back_gap=None):
+def _rim_gap(x, z, gap, lip):
+    """Turn all four optical edges back under the moving liner, in depth order."""
+    lo, hi = lid_bounds((np.abs(x) - LID_X) / EYE_HALF, 1)
+    # At the temporal corner the lower return also covers the shadow strip.
+    # Seat the stack together before that overlap, preserving layer order.
+    t = np.clip(np.minimum(z-lo, hi-z) / (.001 * _CONFIG["lid_roll_mm"]), 0., 1.)
+    corner = np.clip(((np.abs(x)-LID_X)/EYE_HALF - .845)/.085, 0., 1.)
+    t *= 1. - corner*corner*(3.-2.*corner)
+    return lip + (gap-lip) * t*t*(3.-2.*t)
+
+
+def grid(ctx, front_y, name, material, x, z, offset, uv, *, reverse=False, fixed_y=None, keep=None, back_gap=None, lip=None):
     """All control points, including both edges of each eyelash, follow the same skin."""
     x, z = np.broadcast_arrays(x, z)
     skin = front_y(x, z)
     y = skin - offset if fixed_y is None else fixed_y
     offset = skin - y
+    if lip is not None:
+        offset = _rim_gap(x, z, offset, lip)
+        y = skin - offset
     verts = np.column_stack((x.ravel(), y.ravel(), z.ravel()))
     cols = x.shape[1]
     a = np.arange(x.size).reshape(x.shape)[:-1, :-1].ravel()
@@ -124,19 +138,32 @@ def _strip_mesh(add, side, name, mat, *, shadow=False):
     lo, hi = lid_bounds(u, side)
     height = SHADOW_STRIP[0] + SHADOW_STRIP[1]*v if shadow else v
     x = side * LID_X + EYE_HALF*u
-    z = lo + height*(hi-lo)
+    # Extend only the two boundary columns. Bowing interior columns would
+    # fold the grid where the two eyelids rapidly converge during a blink.
+    if not shadow:
+        # The nasal margin opens faster than the wing. Give its end a
+        # shallower runout so adjacent rows remain ordered when squinting.
+        radii = (-.000012, .000034) if side > 0 else (-.000034, .000012)
+        x[:, (0, -1)] += (1. - np.abs(2.*v[:, :1] - 1.)) * np.array(radii)
+    # Keep the end columns resolvable at scene-scale float precision.
+    z = (lo+hi)*.5 + (height-.5)*np.maximum(hi-lo, .00014)
     r2 = iris_r2(x,z)
     # The white has its own opening. It is not a cut in the continuous head shell.
     keep = None
     if not shadow:
         keep = np.maximum.reduce([r2[:-1,:-1],r2[1:,:-1],r2[:-1,1:],r2[1:,1:]]) >= .944
     y = orbit_y(x,z) - (.00075 if shadow else .00018)
-    return add(name, mat, x, z, 0., ((u+1.)*.5, v), fixed_y=y, keep=keep)
+    if not shadow:
+        # Return the cut white behind the pigment instead of exposing a flat rim in profile.
+        seat = np.clip((1.12-r2)/.18, 0., 1.)
+        y += .00016 * seat*seat*(3.-2.*seat)
+    return add(name, mat, x, z, 0., ((u+1.)*.5, v), fixed_y=y, keep=keep,
+               lip=.00025 if shadow else .00007)
 
 
 def iris_surface(add, side, name, mat, *, cornea=False):
     cx = side * (EYE_X - IRIS_INSET)
-    u, v = np.meshgrid(np.sin(np.linspace(-1.569, 1.569, 161)), np.linspace(0., 1., 109))
+    u, v = np.meshgrid(np.sin(np.linspace(-1.562, 1.562, 161)), np.linspace(0., 1., 109))
     x = cx + IRIS_X*u
     lo, hi = lid_bounds((x - side*LID_X)/EYE_HALF, side)
     half = IRIS_Z*np.sqrt(np.maximum(0., 1. - u*u))
@@ -145,10 +172,12 @@ def iris_surface(add, side, name, mat, *, cornea=False):
     z = np.where(v <= .5, bottom + 2.*v*(EYE_Z-bottom), EYE_Z + (2.*v-1.)*(top-EYE_Z))
     w = (z-EYE_Z)/IRIS_Z
     depth = np.clip(1.-u*u-w*w, 0., 1.)
-    y = orbit_y(x,z) - .00045 + _CONFIG["iris_depth"]*depth
     if cornea:
-        y = orbit_y(x,z) - .00094 - _CONFIG["cornea_depth"]*depth
-    obj = add(name, mat, x, z, 0., ((1.+u)*.5, (1.+w)*.5), fixed_y=y)
+        y = orbit_y(x,z) - _CONFIG["cornea_rim"] - _CONFIG["cornea_depth"]*depth
+    else:
+        y = orbit_y(x,z) - _CONFIG["iris_rim"] + _CONFIG["iris_depth"]*depth
+    obj = add(name, mat, x, z, 0., ((1.+u)*.5, (1.+w)*.5), fixed_y=y,
+              lip=.00034 if cornea else .00016)
     if not cornea:
         obj["parabola_mm"] = _CONFIG["iris_depth"] * 1000.
         obj["axis_mm"] = [2*IRIS_X*1000., 2*IRIS_Z*1000.]
@@ -196,7 +225,13 @@ def _tuft_curve(t, span, lift, width, sign):
         if not length:
             raise ValueError("睫束的根梢不能重合")
         normal = lift/length, span/length
-    lead, curl, bow, tuck = _LASH.get("tuft_curve", (.42, 1.19, .00018, .00115))
+    lead, curl, bow, tuck = _LASH.get("tuft_curve", (.42, 1.14, .00015, .00023))
+    if sign > 0 and width < .0006 and lift > width:
+        # Fine quills need their own root normal. A broad wing’s tuck would
+        # turn the inner two columns back across themselves at closure.
+        length = np.hypot(span, lift)
+        normal = lift/length, span/length
+        lead, curl, bow, tuck = .1, .22, .00002, 0.
     x = LID_X + t*EYE_HALF + span*(a + lead*a*(1.-a)) - sign*normal[0]*cross
     z = sign*(lift*((1.-curl)*a+curl*a*a)-bow*np.sin(np.pi*a)) + normal[1]*cross
     if sign > 0:
@@ -210,18 +245,25 @@ def _lashes(add, side, upper, lower, crease):
     x = side*(LID_X+t*EYE_HALF)
     lo, _ = lid_bounds(t, 1)
     upper_edge = lower_edge + thick
-    def band(name, mat, x, z0, z1, gap, rear=None):
+    def band(name, mat, x, z0, z1, gap):
         s, v = np.meshgrid(np.linspace(0.,1.,len(x)), np.linspace(0.,1.,BAND_ROWS))
         z = z0+(z1-z0)*v
-        if rear is not None:
-            gap = gap+.00040*np.sin(np.pi*v)
+        rear = None
+        if name in _LASH["liner_mm"]:
+            wall, crown = _LASH["liner_mm"][name]
+            # A shallow solid return follows the brush instead of tunnelling
+            # back to the skin through all four optical layers.
+            if name == "eyeline":
+                gap = np.maximum(gap, .00183 - .00061*np.clip((-axis-.28)/.44, 0., 1.))
+            rear = gap - .001*wall
+            gap = gap + .001*crown*np.sin(np.pi*v)
         return add(name,mat,x,z,gap,(s,v),reverse=side<0,back_gap=rear)
     weight = np.maximum(0.,1.-t*t)**.48
-    band("eyeline",upper,side*(LID_X+axis*EYE_HALF),lower_edge,upper_edge,extent,.00006)
+    band("eyeline",upper,side*(LID_X+axis*EYE_HALF),lower_edge,upper_edge,extent)
     ink = t > -.44
     thin, mid, outer = _LASH["lower_width"]
     fine = (thin+mid*weight+outer*np.maximum(t,0.)**8)*np.clip((t+.45)/.38,.02,1.)
-    band("lowerline",lower,x[ink],(lo-.53*fine)[ink],(lo+.47*fine)[ink],.00064,.000065)
+    band("lowerline",lower,x[ink],(lo-.53*fine)[ink],(lo+.47*fine)[ink],.001*_LASH["lower_standoff_mm"])
     # Short return of the wing beneath the outer canthus; it dissolves into blush.
     k = np.linspace(0.,1.,46)
     # Roll the two corners under the ink instead of terminating the return
@@ -232,7 +274,7 @@ def _lashes(add, side, upper, lower, crease):
     back = PchipInterpolator(knots, _LASH["hook_lower_mm"])(k)
     join = PchipInterpolator(knots, _LASH["hook_upper_mm"])(k)
     band("outer_return",lower,cx[::-1],EYE_Z+.001*back[::-1],
-         EYE_Z+.001*join[::-1],.00121,.00006)
+         EYE_Z+.001*join[::-1],.001*_LASH["return_standoff_mm"])
     start, stop = _LASH["crease_span"]
     fold = (t > start) & (t < stop)
     crease_gap, tilt = _LASH["crease_offset"]
@@ -243,18 +285,26 @@ def _lashes(add, side, upper, lower, crease):
     w = .00002 + (_LASH["crease_half"]-.00002)*np.sin(np.linspace(0., np.pi, len(z)))
     band("crease",crease,x[fold],z-w,z+w,.0002)
 
-    def tuft(name, mat, t0, span, lift, width, base, sign, reach=0.):
+    def tuft(name, mat, t0, span, lift, width, base, sign, reach=0., plane=None):
         # Both faces meet at a rolled edge. Bases overlap the solid liner; tips lean out in Y.
         xx, zz, a, b = _tuft_curve(t0, span, lift, width, sign)
         root_u = np.arcsin(np.clip(t0, -1., 1.))/3.126 + .5
         if sign > 0:
             root_u = (root_u*(len(t)-1)/(len(axis)-1) if t0 <= t[-1] else
                       np.interp(t0, axis, np.linspace(0., 1., len(axis))))
-            gap = .00224 + reach*a**.80 + .00015*(1.-a)*(1.-4*b*b)
-            back = gap - .000055 - .00098*(1.-a)**1.25
+            gap = .00286 + .88*reach*a**.80 + .00012*(1.-a)*(1.-4*b*b)
+            # Opposite sides of a swept quad may take different diagonals.
+            # Reserve clearance for the full twist and taper only near the tip.
+            back = gap - .000105 - .00019*(1.-a**3)
+            if plane is not None:
+                # Dense fans can cross on screen, but not in depth. Preserve
+                # each authored footprint, shared skin carrier and root UV.
+                lift_mm, sweep_mm, wall_mm = plane
+                gap = .001*(lift_mm + sweep_mm*a**.91)
+                back = gap - .001*wall_mm*(1.-.62*a*a)
         else:
-            gap = .00070 + .00042*a
-            back = gap - .00006 - .00032*(1.-a)
+            gap = .00116 + .000085*a
+            back = gap - .000065 - .000025*(1.-a)
         tex_u = root_u + (1.-root_u)*a**3
         add(name,mat,side*xx,base+zz,gap,(tex_u,b+.5),reverse=side<0,back_gap=back)
 
@@ -262,7 +312,8 @@ def _lashes(add, side, upper, lower, crease):
         pos, base, _ = _tuft_root(k, profile)
         dx, dz, width = row[1:4]
         reach = row[4]/1000. if len(row) > 4 else .00116+_LASH["fan"]
-        tuft(f"lash_{k+1}",upper,pos,dx/1000.,dz/1000.,width/1000.,base,1,reach)
+        plane = _LASH.get("fan_planes_mm", {}).get(k+1)
+        tuft(f"lash_{k+1}",upper,pos,dx/1000.,dz/1000.,width/1000.,base,1,reach,plane)
     for k,(pos,dx,dz,width) in enumerate(_LASH["lower_tufts"], 1):
         tuft(f"lower_lash_{k}",lower,pos,dx,dz,width,np.interp(pos,t,lo),-1)
 
@@ -364,28 +415,44 @@ def _striations(canvas, paint):
                                 pen.ink(thread, .40, blur=.008))
 
 
-def iris_pixels(side, n=2048):
-    """Compose glints in the refracted iris frame; both layers track gaze together."""
+def _glint_layer(mark):
+    # Diffuse washes belong to the pigment; the core and its halo share one pivot.
+    if mark[1] is None:
+        return "Main"
+    return "Accent" if mark[5] >= .65 else "Pigment"
+
+
+def iris_pixels(side, n=2048, *, layer=None):
+    """Full drawing for previews, or unpremultiplied layers for optical shading."""
     from common import facedraw
     from common.drawing import skia
 
-    rgba = iris_pigment(side, n)
     paint = _CONFIG["iris_profiles"][iris_tag(side)]
     marks = paint.get("catchlights", _CONFIG["catchlights"])
-    if not marks and not paint.get("fibres") and not paint.get("caustic"):
-        return rgba
+    pigment = layer in (None, "Pigment")
+    if layer is not None:
+        marks = [mark for mark in marks if _glint_layer(mark) == layer]
+    if pigment:
+        rgba = iris_pigment(side, n)
+        if not marks and not paint.get("fibres") and not paint.get("caustic"):
+            return rgba
+    elif not marks:
+        return None
     surface = skia.Surface(n,n)
     cv = surface.getCanvas()
     cv.translate(n/2,n/2)
     cv.scale(n/2,n/2)
-    _striations(cv, paint)
+    if pigment:
+        _striations(cv, paint)
     shapes = {"oval": facedraw.ell, "sparkle": facedraw._sparkle}
     for shape, centre, rx, ry, color, opacity, blur in marks:
         x, y = paint["glint_origin"] if centre is None else centre
         cv.drawPath(shapes[shape](x, y, rx, ry), facedraw.ink(color, opacity, blur=blur))
-    highlights = np.empty_like(rgba)
+    highlights = np.empty((n, n, 4), np.uint8)
     info = skia.ImageInfo.Make(n,n,skia.kRGBA_8888_ColorType,skia.kUnpremul_AlphaType)
     surface.readPixels(info, highlights, n*4,0,0)
+    if not pigment:
+        return highlights
     mask=highlights[...,3:4].astype(np.float32)/255.
     rgba[...,:3] = np.rint(rgba[...,:3]*(1.-mask)+highlights[...,:3]*mask)
     return rgba
@@ -429,7 +496,7 @@ if NATIVE:
 
     def _iris_texture(side):
         path = OUTPUT / f"iris_{iris_tag(side)}_v8_2k_skia.png"
-        return face.save_png(str(path), iris_pixels(side))
+        return face.save_png(str(path), iris_pixels(side, layer="Pigment"))
 
 
     def _matcap_path():
@@ -479,7 +546,14 @@ if NATIVE:
             d.operation = "DOT_PRODUCT"
             link(incoming, d.inputs[0])
             link(basis.outputs[axis], d.inputs[1])
-            link(d.outputs["Value"], projected.inputs[i])
+            component = d.outputs["Value"]
+            if axis == "Up":
+                vertical = new("ShaderNodeMath")
+                vertical.operation = "MULTIPLY"
+                vertical.inputs[1].default_value = .25
+                link(component, vertical.inputs[0])
+                component = vertical.outputs[0]
+            link(component, projected.inputs[i])
         offset = new("ShaderNodeVectorMath")
         offset.operation = "SCALE"
         link(projected.outputs[0], offset.inputs[0])
@@ -509,6 +583,7 @@ if NATIVE:
             image.image = images[tag]
         else:
             image.image = bpy.data.images.load(_iris_texture(side), check_existing=True)
+            image.image["v8_split_glints"] = True
             image.image.pack()
             if images is not None:
                 images[tag] = image.image
@@ -548,6 +623,7 @@ if NATIVE:
         edge = nodes.new("ShaderNodeEmission")
         edge.inputs[0].default_value = toon.lin(_CONFIG["limbus_edge"])
         blend = nodes.new("ShaderNodeMixShader")
+        blend.name = "V8_Limbus"
         links.new(lip.outputs[0], blend.inputs[0])
         # One opaque body plus an energy-limited luminous wash. The pigment is in sRGB;
         # keep the coloured caustic luminous, not clipped, as the area lights move.
@@ -666,7 +742,21 @@ if NATIVE:
         soft=nodes.new("ShaderNodeMath")
         soft.operation="MULTIPLY"
         links.new(across.outputs[0],soft.inputs[0])
-        links.new(ramp.outputs[0],soft.inputs[1])
+        # A short contact band below the liner, separate from the broad penumbra.
+        start, end, gain = _CONFIG["hood_contact"]
+        contact = nodes.new("ShaderNodeMapRange")
+        contact.name = "V8_LidContact"
+        contact.interpolation_type = "SMOOTHSTEP"
+        contact.inputs["From Min"].default_value = start
+        contact.inputs["From Max"].default_value = end
+        contact.inputs["To Max"].default_value = gain
+        links.new(separate.outputs["Y"], contact.inputs[0])
+        density = nodes.new("ShaderNodeMath")
+        density.operation = "ADD"
+        density.use_clamp = True
+        links.new(ramp.outputs[0], density.inputs[0])
+        links.new(contact.outputs[0], density.inputs[1])
+        links.new(density.outputs[0],soft.inputs[1])
         links.new(soft.outputs[0],mix.inputs[0])
         links.new(clear.outputs[0], mix.inputs[1])
         links.new(tint.outputs[0], mix.inputs[2])
@@ -745,6 +835,8 @@ if NATIVE:
             _strip_mesh(add, side, "eye_shadow", shadow, shadow=True)
             _lashes(add, side, upper, lower, crease)
         _oral(ctx, front_y)
+        from common import brow_v8
+        brow_v8.build(ctx, head_obj)
 
 
     def _lens_overlays(offered, n=1024):
@@ -792,6 +884,97 @@ if NATIVE:
         return overlays
 
 
+    def _painted_glints(nt, image, side):
+        """An installed replacement may already contain its own two reflections.
+        Split only their bright cores in refracted space, never stamp another pair.
+        """
+        new, link = nt.nodes.new, nt.links.new
+        x, y = _CONFIG["iris_profiles"][iris_tag(side)]["glint_origin"]
+        radius = new("ShaderNodeVectorMath")
+        radius.operation = "DISTANCE"
+        radius.inputs[1].default_value = (.5+.5*x, .5-.5*y, 0.)
+        link(image.inputs["Vector"].links[0].from_socket, radius.inputs[0])
+        bright = new("ShaderNodeMapRange")
+        bright.interpolation_type = "SMOOTHSTEP"
+        bright.inputs["From Min"].default_value = .84
+        bright.inputs["From Max"].default_value = .97
+        link(image.outputs["Color"], bright.inputs[0])
+        for name, low, high in (("Main", 1., 0.), ("Accent", 0., 1.)):
+            region = new("ShaderNodeMapRange")
+            region.interpolation_type = "SMOOTHSTEP"
+            region.inputs["From Min"].default_value = .08
+            region.inputs["From Max"].default_value = .14
+            region.inputs["To Min"].default_value = low
+            region.inputs["To Max"].default_value = high
+            link(radius.outputs["Value"], region.inputs[0])
+            mask = new("ShaderNodeMath")
+            mask.operation = "MULTIPLY"
+            link(bright.outputs[0], mask.inputs[0])
+            link(region.outputs[0], mask.inputs[1])
+            yield name, image.outputs["Color"], mask.outputs[0]
+
+
+    def _glints(nt, image, side, images):
+        if not image.image.get("v8_split_glints"):
+            yield from _painted_glints(nt, image, side)
+            return
+        new, link = nt.nodes.new, nt.links.new
+        tag = iris_tag(side)
+        moved = image.inputs["Vector"].links[0].from_socket
+        uv = moved.node.inputs[0].links[0].from_socket
+        for name, fraction in (("Main", .32), ("Accent", .66)):
+            if (tag, name) not in images:
+                pixels = iris_pixels(side, n=1024, layer=name)
+                if pixels is None:
+                    continue
+                path = OUTPUT / f"iris_{tag}_{name}.png"
+                asset = bpy.data.images.load(face.save_png(str(path), pixels), check_existing=True)
+                asset.pack()
+                images[tag, name] = asset
+            # Both UV frames deform with the existing iris. Reflections sample a
+            # shallower fraction of the view displacement than the pigment bowl.
+            shift = new("ShaderNodeMixRGB")
+            shift.name = "V8_Parallax" + name
+            shift.inputs[0].default_value = fraction
+            link(uv, shift.inputs[1])
+            link(moved, shift.inputs[2])
+            tex = new("ShaderNodeTexImage")
+            tex.image = images[tag, name]
+            tex.extension = "CLIP"
+            link(shift.outputs[0], tex.inputs["Vector"])
+            yield name, tex.outputs["Color"], tex.outputs["Alpha"]
+
+
+    def _bind_glints(nt, side, images, shine, visibility, menu, path, first):
+        """Keep the pigment input available to replacement art and menu overlays."""
+        from common.posekeys_v8 import follow
+
+        image = nt.nodes["V8_IrisPigment"].inputs[0].links[0].from_node
+        inner = nt.nodes["V8_Limbus"].inputs[1]
+        for name, color, alpha in _glints(nt, image, side, images):
+            light = nt.nodes.new("ShaderNodeEmission")
+            light.name = "V8_Highlight" + name
+            nt.links.new(color, light.inputs["Color"])
+            strength = light.inputs["Strength"]
+            gain = .32 if name == "Main" else .19
+            values = [1. + gain*min(s, 1.4) for s in shine]
+            strength.default_value = values[0]
+            follow(strength, "default_value", values, menu, path, first)
+            gate = nt.nodes.new("ShaderNodeMath")
+            gate.name = "V8_LidMask" + name
+            gate.operation = "MULTIPLY"
+            gate.use_clamp = True
+            nt.links.new(alpha, gate.inputs[0])
+            gate.inputs[1].default_value = visibility[name][0]
+            follow(gate.inputs[1], "default_value", visibility[name], menu, path, first)
+            mix = nt.nodes.new("ShaderNodeMixShader")
+            mix.name = "V8_Glint" + name
+            nt.links.new(gate.outputs[0], mix.inputs[0])
+            nt.links.new(inner.links[0].from_socket, mix.inputs[1])
+            nt.links.new(light.outputs[0], mix.inputs[2])
+            nt.links.new(mix.outputs[0], inner)
+
+
     def _bind_overlays(nt, overlays, menu, path, first):
         """Follow the same refracted UV and native selector as the pigment below."""
         from common.posekeys_v8 import follow
@@ -820,7 +1003,7 @@ if NATIVE:
 
     def bind_expression_menu(menu, path, first, offered):
         """Link the native selector to independent optical grids and mouth surfaces."""
-        from common import eyemotion_v8, oralmotion_v8
+        from common import brow_v8, eyemotion_v8, oralmotion_v8
         from common.posekeys_v8 import follow
 
         if not offered or len({e.name for e in offered}) != len(offered):
@@ -828,11 +1011,15 @@ if NATIVE:
         oralmotion_v8.check_sheet(offered)
         eyemotion_v8.bind(menu, path, first, offered)
         oralmotion_v8.bind(menu, path, first, offered)
+        brow_v8.bind(menu, path, first, offered)
         # Reuse the local limbal mask; a glint brightens only the iris, not the face.
         shine = _shine(offered)
         overlays = _lens_overlays(offered)
-        for side in ("L", "R"):
-            material = bpy.data.objects["head_iris_" + side].active_material
+        glint_images = {}
+        for side, label in ((1, "L"), (-1, "R")):
+            material = bpy.data.objects["head_iris_" + label].active_material
+            visibility = eyemotion_v8.glint_visibility(offered, side)
+            _bind_glints(material.node_tree, side, glint_images, shine, visibility, menu, path, first)
             _bind_overlays(material.node_tree, overlays, menu, path, first)
             light = material.node_tree.nodes["V8_CrescentSpark"]
             follow(light.inputs["Strength"], "default_value", shine, menu, path, first)

@@ -7,7 +7,11 @@ BODY = Params(skin_tone="warm")
 
 
 def design():
-    return foundation.profile(__package__[:1].upper() + __package__[1:], BODY)
+    spec = foundation.profile(__package__[:1].upper() + __package__[1:], BODY)
+    spec["fringe"] = dict(objects=("hair_fringe", "hair_front"), material="HAIR_Silk",
+                          transmission=(.215, .15), arch=.034, lash=.012,
+                          angles=(.16, .68), filter=(.94, 1., .98, 1.))
+    return spec
 
 
 def parameters():

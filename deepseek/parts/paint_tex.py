@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 
-from . import embroidery
+from . import embroidery, skirt
 
 if TYPE_CHECKING:
     import bpy
@@ -23,8 +24,8 @@ _WIDTH, _HEIGHT = 6144, 5760
 # Both horizontal edges of the satin are the rear centre. Guard rows isolate the
 # two UV charts for cubic filtering without changing the artist-facing UVs.
 _CUTS = {
-    "satin":   (32, 2112, 2430., 771., "#4A598F", "#303761"),
-    "brocade": (2208, 3520, 890., 690., "#303154", "#191D3D"),
+    "satin":   (32, 2112, 2430., 771., "#6279AF", "#455787"),
+    "brocade": (2208, 3520, 890., 690., "#3E4066", "#2A2D51"),
 }
 _SPAN = 4.5
 
@@ -51,11 +52,78 @@ def _gold(rgb, relief, metal, signed, along, radius, pixel, cover):
     dome = np.sqrt(1. - t*t)
     a = np.clip((radius - np.abs(signed))/pixel + .5, 0., 1.) * cover
     ply = np.sin(along * (2*np.pi/1.35) + 2.65*t)
-    glint = 8. * np.cos(along*(2*np.pi/54.)) + 4.6*ply + 22.*(dome-.78) + 16.*t
-    for i, tint in enumerate((229., 184., 143.)):
+    glint = 6. * np.cos(along*(2*np.pi/54.)) + 4.6*ply + 26.*(dome-.78) + 13.*t
+    for i, tint in enumerate((218., 184., 158.)):
         rgb[..., i] += (tint + glint - rgb[..., i]) * a
     relief += a * (.2 + .30*radius*dome + .035*ply - relief)
     np.maximum(metal, a, out=metal)
+
+
+@lru_cache(maxsize=2)
+def _dye_chart(kind):
+    """低频染色沿纸样的褶脊走。只采一次物理褶深，不逐像素重算裙撑。"""
+    blue = kind == "satin"
+    u, v = np.meshgrid(np.linspace(0., 1., 769 if blue else 385), np.linspace(0., 1., 161))
+    if blue:
+        a = (u-.5)*skirt.TAU
+        z = skirt.WAIST - v*(skirt.WAIST-skirt.Bell.hem(a))
+        depth = skirt._fold(a, z)
+    else:
+        # 两侧共享一幅织锦，只染共通的缓褶。斜拉出的独立回折仍由几何受光。
+        f, r = skirt.Bell.front(v), np.pi-skirt.Bell.rear(v)
+        angle = f + (r-f)*u
+        depth = np.zeros_like(u)
+        for a in (angle, -angle):
+            z = (1.-v)*(skirt.WAIST-.0025) + v*skirt._outer_tip(a)
+            depth += .5*(skirt._fold(a, z) + .65*skirt._swag(a, z))
+    # 起伏较缓的一侧晕开，谷底压色；不把其它衣物的投影烘进织物。
+    slope = np.gradient(depth, axis=1)*(depth.shape[1]-1)*1000./_CUTS[kind][2]
+    tint = .143*np.tanh(depth/.012) + .051*np.tanh(slope/.35)
+    if blue:
+        # 跨过后中缝时，导数也要从同一圈经线的两侧取样。
+        tint[:, 0] = tint[:, -1] = .5*(tint[:, 0]+tint[:, -1])
+    return tint.astype(np.float32)
+
+
+def _dye(kind, u, rise):
+    chart = _dye_chart(kind)
+
+    def span(t, count):
+        q = np.clip(t, 0., 1.) * (count-1)
+        i = np.minimum(q.astype(np.int32), count-2)
+        return i, q-i.astype(np.float32)
+
+    i, a = span(u, chart.shape[1])
+    j, b = span(1.-rise, chart.shape[0])
+    lo = chart[j, i]*(1.-a) + chart[j, i+1]*a
+    hi = chart[j+1, i]*(1.-a) + chart[j+1, i+1]*a
+    return lo*(1.-b) + hi*b
+
+
+def _brush(kind, u, rise):
+    """主褶上收笔的窄亮面与透色暗面，随经纱弯折，不靠镜头或光源定位。"""
+    pool = _dye(kind, u, rise)
+    if kind == "satin":
+        # 中心软绉往两侧腰缝收。两次转折长度、角度和虚实不同。
+        a = (u-.5)*skirt.TAU
+        arc = np.sqrt(a*a+.00045)
+        for y, pitch, width, ink in ((.215, .44, .030, .114), (.36, .34, .021, .072)):
+            band = (rise-y-pitch*arc+.021*a)/width
+            weight = np.clip((.525-arc)/.27, 0., 1.)
+            pool += ink*weight*(.52*np.exp(-((band+.82)/1.14)**2) - np.exp(-((band-.25)/.70)**2))
+    else:
+        # 两条襟边压住长暗折；向侧摆发散时，分出一笔短的反光。
+        t = 1.-rise
+        for root, slip, end, width, ink in ((.110, -.054, .19, .016, .130),
+                                           (.175, .092, .37, .029, .085),
+                                           (.516, -.115, .08, .022, .098),
+                                           (.747, .062, .30, .031, .122),
+                                           (.902, .051, .12, .017, .096)):
+            lane = root + slip*t + .014*np.sin(4.*t+root*5.)
+            d = (u-lane)/(width*(.47+t))
+            brush = .65*np.exp(-((d+.86)/1.07)**2) - np.exp(-((d-.45)/.70)**2)
+            pool += ink*brush*np.clip((t-end)*5., 0., 1.)
+    return pool
 
 
 def _band(kind, x, y):
@@ -66,19 +134,12 @@ def _band(kind, x, y):
     a = u * (2*np.pi)
     # Low-amplitude bias in the warp. The large moving pleats and their shadows
     # belong to the actual cloth; do not paint cast shadows of the apron here.
-    turn = a * (23. if blue else 9.) + .38*np.sin(3*a) + .24*np.sin(6*rise + 4*a)
+    turn = a * (19. if blue else 7.) + .38*np.sin(3*a) + .24*np.sin(6*rise + 4*a)
     fold = np.cos(turn) - .26*np.cos(2.*turn + .48)
     gather = np.sin(3.*turn + 1.32*np.sin(a*5.) + 3.*rise)
-    pool = .039*np.sin(3*a + 2*rise) + .068*fold + .029*gather*rise**3
-    pool += .066*(.52-rise) - .061*rise**7 + .008*np.sin(8.*turn + 32.*rise)
-    if not blue:
-        # 受力从腰褶往两侧提起；在翻起的袋褶中给布底留一窄段接触阴影。
-        bias = (u-.515)*2.
-        for at, arch, half, gain in ((.643,.296,.034,.136),(.787,.273,.048,.164)):
-            lane = rise-at+arch*bias*bias+.027*np.sin(2.*a-.3)
-            basin = np.exp(-(lane/half)**2)
-            roll = np.exp(-((lane-.057)/(half*1.54))**2)
-            pool += gain*(.62*roll-basin)*np.maximum(0.,1.-bias**4)
+    pool = _brush(kind, u, rise)
+    pool += .027*np.sin(3*a + 2*rise) + .031*fold + .024*gather*rise**3
+    pool += .054*(.45-rise) - .049*rise**7 + .005*np.sin(8.*turn + 32.*rise)
     tint = np.asarray(tuple(bytes.fromhex(light[1:])), dtype=np.float32)
     rgb = (1. + pool[..., None]) * tint
     rgb[..., 2] += 2.4*np.sin(a*5. - 3.*rise)
@@ -87,16 +148,17 @@ def _band(kind, x, y):
     px, py = arc / _WIDTH, drop / rows
     if blue:
         # Half a repeat at both ends: no doubled stripe at the rear join.
-        pitch = arc / 60.
+        pitch = arc / 106.
         d = (x % pitch) - pitch*.5
-        warp = np.clip((.81 - np.abs(d))/px + .5, 0., 1.)
-        rgb += (warp * (.89 + .07*fold - .16*rise))[..., None] * np.array((70., 79., 70.), np.float32)
+        warp = np.clip((.74 - np.abs(d))/px + .5, 0., 1.)
+        highlight = warp * (.78 + .06*fold + .37*pool - .13*rise)
+        rgb += highlight[..., None] * np.array((68., 77., 70.), np.float32)
         relief += .073*warp - .038*np.exp(-((d-1.)/.56)**2)
         centre = np.minimum(x, arc - x)
         # Underlap the actual .55 / .37 rad windows by several mm. The front and
         # back centre lines are inside continuous courses, not two painted halves.
         cover = np.clip(np.maximum(151.-centre, centre-(arc*.5-221.)) / 2., 0., 1.)
-        signed, along, thick = y-31., x, 1.92
+        signed, along, thick = y-31., x, 1.60
     else:
         # The cut becomes narrower towards the waist. Compensate both the turn-
         # under and the width of the vertical welt, not the position of the vine.
@@ -104,19 +166,20 @@ def _band(kind, x, y):
         ratio = 1. + 1.37*np.maximum((y-38.)/(drop-38.), 0.)**1.6
         inward = edge/ratio
         _welt(rgb, relief, inward, y)
-        long = (inward - 12.5) * (1.52/1.12)
+        across = 1.26/.81
+        long = (inward - 12.5) * across
         # One mitred rail runs up the slit. Only the narrow companion dies into it.
         signed = np.minimum(y-31., long)
         along = np.where(y-31. < long, x, y)
-        thick, cover = 1.52, 1.
-        vertical = np.where(y-31. < long, py, px*(1.52/1.12)/ratio)
+        thick, cover = 1.26, 1.
+        vertical = np.where(y-31. < long, py, px*across/ratio)
         _gold(rgb, relief, metal, signed, along, thick, vertical, cover)
-        cover = np.clip((long-.66)/px, 0., 1.)
+        cover = np.clip((long-.50)/px, 0., 1.)
     if y[0, 0] < 44.:
         _welt(rgb, relief, y, x)
         if blue:
             _gold(rgb, relief, metal, signed, along, thick, py, cover)
-        _gold(rgb, relief, metal, y-38., x, .77 if blue else .66, py, cover)
+        _gold(rgb, relief, metal, y-38., x, .53 if blue else .50, py, cover)
     return rgb, relief, metal
 
 
@@ -170,7 +233,7 @@ def _plates(directory):
     from PIL import Image
     from common import stitch
 
-    src = stitch.sources(__file__, embroidery.__file__, stitch.__file__)
+    src = stitch.sources(__file__, skirt.__file__, embroidery.__file__, stitch.__file__)
     key = hashlib.md5(src.encode()).hexdigest()[:12]
     paths = tuple(directory / f"tide_skirt_{key}_{tag}.png" for tag in ("thread", "lift"))
     if not all(p.is_file() for p in paths):
@@ -201,9 +264,9 @@ def material(kind: Literal["satin", "brocade"]) -> bpy.types.Material:
     top, rows, _, _, base, dark = _CUTS[kind]
     blue = kind == "satin"
     ratio = tuple(y/x for x, y in zip(toon.lin(base)[:3], toon.lin(dark)[:3], strict=True))
-    tones = toon.Tones(half=(.155, .48), deep=(.31, (.74, .76, .94)), contact=.25, hug=.12)
-    mat = toon.toon(name, base, dark, image=base_path, mult=ratio, threshold=.065,
-                    cast=.83, rim=.63, tones=tones, rim_depth=.009, spec_col="#FFE7BE", spec_size=.965)
+    tones = toon.Tones(half=(.17, .50), deep=(.35, (.78, .78, .92)), contact=.21, hug=.12)
+    mat = toon.toon(name, base, dark, image=base_path, mult=ratio, threshold=.071,
+                    cast=.76, rim=.54, tones=tones, rim_depth=.009, spec_col="#FFE9CE", spec_size=.965)
     nt = bl.tree(mat)
     b = toon.Builder(nt)
     g = nt.nodes["TOON"]
@@ -216,12 +279,12 @@ def material(kind: Literal["satin", "brocade"]) -> bpy.types.Material:
     b.link(chart, tex.inputs[0])
     # In shade the gold yarn warms towards copper rather than multiplying by blue.
     gold = b.math("SUBTRACT", 1., tex.outputs["Alpha"], clamp=True)
-    copper = b.mix(1., pigment, (.425, .255, .245, 1.), "MULTIPLY")
+    copper = b.mix(1., pigment, (.49, .355, .375, 1.), "MULTIPLY")
     b.link(b.mix(gold, dyed, copper), g.inputs["Shade"])
     b.link(b.math("MULTIPLY", gold, .13), g.inputs["Spec"])
     toon.finish(mat, toon.Matter(thread=.084, pitch=.00048, grain=.014, grain_size=.00082,
                                  form=.18, soft=.029, pen=.035, occ=.23, fuzz=.022, trans=.025, relief=.43))
-    toon.silk(mat, wide=None, broad=.135 if blue else .079, narrow=.097 if blue else .054,
+    toon.silk(mat, wide=None, broad=.093 if blue else .058, narrow=.067 if blue else .039,
               shade=.28, thread=.18, wave=.035, band=.075, flat=.68)
     mat["silk"] = 1
     im = bpy.data.images.load(lift_path, check_existing=True)

@@ -34,7 +34,7 @@ def _face(art):
         ),
         "plane_light": .75,
         "lean_mouth": (9.6, (-64., -57., *mouth), (20., 34.)),
-        "lean_nose": (-6.5, (-31., -29., -22.2, -20.6), (5., 9.)),
+        "lean_nose": (-.48, (-33., -30., -23., -20.), (4., 10.)),
         "lean_lash": (-27., -19., *lash),
         **art,
     }
@@ -104,6 +104,10 @@ def _lashes(art, half):
         "upper_overlap": (overlap, 2 * overlap), "tuft_height": .825,
         "wing": (.00866, .00318, .00128),
         "sweep_depth": (base, .00105, slope, base + slope, .00067),
+        # 正反带的离面量与笔腹弧量分开控制，不移动下睑背片或改变睫束根站。
+        "liner_mm": {"eyeline": (.22, .27), "lowerline": (.13, .07),
+                     "outer_return": (.12, .09)},
+        "lower_standoff_mm": .90, "return_standoff_mm": 1.44,
         "fan": .000055, "feather": (.00898, .00542, .000025),
         "lower_width": (.000065, overlap, .00512),
         "hook_x_mm": (5.38, 8.84), "hook_knots": t,
@@ -143,14 +147,38 @@ def _oral_layers(inks):
                  for i, ((name, width, z, half, arc), ink) in enumerate(zip(profiles, inks, strict=True)))
 
 
+def _optics(art):
+    """原位尺寸。以瞳轴为支点限制眦弦斜率，保留鼻颞两侧原有的曲率比例。"""
+    origin, seat, slope, tilt, bend = art["orbit"]
+    across = min(slope, .00965 / (2 * art["eye_half"]))
+    # 直线段与眦侧二次延伸在虹膜边缘同切线。头壳和表情位移读取同一配方。
+    if isinstance(bend, (tuple, list)):
+        bend = tuple(k / 3 for k in bend)
+    else:
+        bend /= 3
+    seat += (across - slope) * art["iris_inset"]
+    art["orbit"] = (origin, seat, across, tilt, bend)
+
+    # 盘沿与角膜沿保留独立层距，余下的中心深度按原画的凹凸比拆分。
+    rim, cap = .00045, .00094
+    gap = art.pop("optic_gap_mm", 2.) / 1000
+    bowl, dome = art["iris_depth"], art["cornea_depth"]
+    if min(bowl, dome, gap - (cap - rim)) <= 0.:
+        raise ValueError("虹膜与角膜需保留正的中心曲深和层距")
+    scale = (gap - (cap - rim)) / (bowl + dome)
+    art.update(iris_depth=bowl * scale, cornea_depth=dome * scale, iris_rim=rim, cornea_rim=cap)
+
+
 def _volume(art):
     # 由入口提供与闭壳、眼睑及形态键共用的原位锚点。
+    _optics(art)
     profiles = art.pop("iris_profiles", {})
     colors = _ink(art.pop("colors", {}))
     lids = _lids(art.pop("lid_stations_mm", None))
     lashes = _lashes(art.pop("lashes", {}), art["eye_half"]*1000)
     return {
         "shadow_strip": (.417, .583),
+        "lid_roll_mm": 2.38, "hood_contact": (.62, .98, .18),
         "lids_mm": lids, "lashes": lashes,
         "iris_stops": (-1., -.64, -.35, -.18, -.05, .10, .24, .49, .73, 1.),
         "iris_profiles": {name: _iris(paint) for name, paint in profiles.items()},

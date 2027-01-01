@@ -120,6 +120,8 @@ class Fitting:
         self.simple = spec["foundation"]
         self.everyday = spec.get("everyday", False)
         self.previous = Params()
+        self.portrait_ready = False
+        self.authored_normals = None
         self.shades = {**design.SKIN_SWATCHES, **design.section("skin_swatches")}
         self.chains = tuple(ctx.chains.values())
         # These solver links are intentionally not parented in the armature.
@@ -228,6 +230,10 @@ class Fitting:
                 if frame or (body and surface.body) or (head and surface.portrait):
                     surface.write(params)
             self.joints(params)
+        if not self.portrait_ready or head or frame:
+            from . import midface
+            self.authored_normals = midface.fit(self.scene.objects, self.authored_normals)
+            self.portrait_ready = True
         values = self.place(params)
         if params.skin_tone != before.skin_tone:
             values["skin"] = complexion.apply(self.scene, params.skin_tone, self.shades)

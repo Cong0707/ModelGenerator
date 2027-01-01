@@ -1,4 +1,4 @@
-"""三层潮汐钟裙：在展开的腰线分配经纱，以身侧提量反算垂褶和绣边的位置。
+"""海潮裙：腰下放量，斜裁外片、整幅条缎和两层回翻白纱共用一副裙撑。
 
 经向 v 从腰至摆；角 a 从前中线向人物左侧。裱边、围裙、结扣和外片用同一
 截面，白衬不复用外片点阵，另开有实际里外侧的压褶纸样。
@@ -14,12 +14,13 @@ WAIST = 1.088
 RIBS = 24
 LINKS = 11
 
-# 高度、左右投影半径、前中深、后中深。用下摆到腰的连续导数控制膨松量。
+# 高度、左右投影半径、前中深、后中深（mm）。保留腰带覆盖区及上一插值区间，
+# 把放量移至胯下而非等比拓宽裙撑，横向先张开，纵深到大腿中段才舒展。
 _BELL = np.array([
-    (186,416,305,372), (234,420,307,368), (305,424,308,365),
-    (350,420,304,361), (408,410,299,354), (465,398,294,345),
-    (514,384,287,335), (572,362,275,317), (655,322,251,289),
-    (747,272,216,245), (822,229,185,204), (912,183,150,158),
+    (186,435,310,378), (234,441,313,375), (305,446,315,373),
+    (350,443,312,369), (408,432,307,363), (465,420,302,355),
+    (514,407,296,345), (572,388,285,328), (655,354,263,300),
+    (747,318,228,256), (822,265,196,214), (912,193,156,164),
     (968,157,133,127), (1016,134,115,98), (1044,119,106,81),
     (1064,108,99.8,69), (1088,99.3,94.9,61.1), (1105,96,92,57),
 ],float)/1000.
@@ -64,11 +65,29 @@ def _window(a):
 
 
 def _tip(a):
-    # 蓝片居中垂坠、侧高；下缘各小弧与纵褶不同相，避免木质齿圈。
+    """条缎下缘。中前留一道宽垂弧，侧面缩进深色披片内；后中保持尾根座高。"""
     c,s = np.cos(a),np.sin(a)
     swing = .0074*np.sin(3*a+.63)+.0051*np.sin(5*a-.78)-.0045*s
-    slip = .014*np.exp(-((_angle(a-1.17))/.22)**2) - .013*np.exp(-((_angle(a+1.40))/.32)**2)
-    return .318 + .117*s*s + .039*s**10 + .010*(1.-c) + swing + slip
+    # 在两道长襞背面提起布角；只有经向受拉的位置才打断大弧。
+    pinch = .010*np.exp(-((np.abs(_angle(a))-.225)/.065)**2)
+    crown = .011*np.sin(7*a-.48) - .008*np.cos(11*a+.51)
+    return (.318 + .010*(1.-c) + .009*(1.+c) + .163*s*s + .032*s**8
+            + swing + pinch + _window(a)*crown)
+
+
+def _outer_tip(a):
+    # 前、后襟压着条缎，露出衬布；侧弧则由深色外片直接接到白褶。
+    side = _ss(.54,.82,np.abs(np.sin(a)))
+    peak = .014*np.exp(-((_angle(a-1.20))/.205)**2) - .011*np.exp(-((_angle(a+1.38))/.22)**2)
+    return _tip(a) + .027 - .046*side + .004*np.cos(a*4.-.83) + peak
+
+
+def _godet(a, t):
+    """从两腰放到前摆的倒褶。折脊跟着布纹收进，不打断前中线的整幅缎面。"""
+    side = np.sign(a)
+    centre = .23 + .193*(1.-t)**2 + .021*side*np.sin(np.pi*t)
+    d = (np.abs(a)-centre)/(.04+.021*(1.-t))
+    return _ss(.28,.95,t)*(.010*np.exp(-((d+.95)/1.1)**2) - .019*np.exp(-((d-.33)/.76)**2))
 
 
 def _fold(a,z):
@@ -89,7 +108,9 @@ def _fold(a,z):
         fold = .64*np.exp(-((d-tilt*1.27)/1.13)**2) - .9*hollow
         tuck = np.exp(-((d+.41*tilt)/.59)**2) * np.exp(-((t-.089)/.092)**2)
         offset += .001*depth*((.12*hip+.82*rise)*fold-.163*tuck*_ss(.006,.051,t))
-    return offset
+    # 根部的碎褶在重力下并入两条前襞。侧面的长脊保留，不作等距压纹。
+    angle = _angle(a)
+    return offset*(1.-.61*rise*_ss(.77,.92,np.cos(a))) + _godet(angle,t)
 
 
 def _swag(a,z):
@@ -98,12 +119,14 @@ def _swag(a,z):
     s = np.sin(a)
     d = (np.cos(a)-.102+.04*s)/.86
     side = _window(a)
-    centre = .626-.313*d*d+.055*s+.044*np.sin(2*a+.55)
-    rise = np.exp(-((t-centre)/.063)**2) - .56*np.exp(-((t-centre-.075)/.078)**2)
-    lower = .771 - .22*(d+.11)**2 + .043*s
-    lip = np.exp(-((t-lower)/.06)**2)
-    dart = np.exp(-((_angle(np.abs(_angle(a))-.81-.35*t))/.061)**2)
-    return side*_ss(.069,.26,t)*(.0095*rise+.0058*lip-.0048*dart)
+    centre = .586-.333*d*d+.041*s+.032*np.sin(2*a+.55)
+    rise = np.exp(-((t-centre)/.078)**2) - .46*np.exp(-((t-centre-.08)/.047)**2)
+    # 折返点在两侧各错开一掌。外侧长襞在转折间吊起一道偏斜的袋褶。
+    angle = np.abs(_angle(a))
+    axis = 1.04+.21*t+.072*s
+    drag = np.exp(-((angle-axis)/.096)**2) - .56*np.exp(-((angle-axis+.132)/.067)**2)
+    tuck = np.exp(-((angle-2.33+.31*t+.07*s)/.093)**2)
+    return side*_ss(.106,.28,t)*(.012*rise + _ss(.29,.82,t)*(.016*drag+.013*tuck))
 
 
 def _section(a,z):
@@ -159,10 +182,13 @@ class Bell:
 
     def over(self,a,v):
         a,v = np.broadcast_arrays(np.asarray(a,float),np.asarray(v,float))
-        stop = _tip(a) + .018 + .018*_window(a) + .007*np.cos(a*4.-.83)
+        stop = _outer_tip(a)
         z = WAIST - .0025 - v*(WAIST-.0025-stop)
         # 开襟布片用同高蓝裙作底限，动态权重仍回到相同的支承行。
-        gap = .0055+.009*_ss(.041,.65,v)+_swag(a,z)
+        gather = .0055+.010*_ss(.041,.65,v)+_swag(a,z)
+        # 翘起的侧面让出一段反面：展开到圆弧上缘，在缝口处略回扣。
+        curl = _window(a)*(.010*_ss(.76,.969,v) - .006*_ss(.969,1.,v))
+        gap = np.maximum(.0042, gather) + curl
         return _section(a,z) + _axes(a)*gap[...,None]
 
     def point(self,a,v,extra=0.):
@@ -214,17 +240,25 @@ class Bell:
 
 
 def _lace_material(face):
-    from common import toon
+    from common import bl, toon
     label,day,shade = {
-        "silk": ("underpleat", "#FFF8FB", "#CEC5DF"),
-        "inside": ("pearl_reverse", "#E9E2F0", "#BEB5D0"),
-        "edge": ("pressed_roll", "#F7F0F7", "#D4C6E2"),
-        "blue": ("slip", "#3F507D", "#282D52"),
-        "midnight": ("lining", "#272740", "#171830"),
+        "silk": ("underpleat", "#FFFBFE", "#E1D6E6"),
+        "inside": ("pearl_reverse", "#E7DEEB", "#C8BCD2"),
+        "edge": ("pressed_roll", "#FCF6FB", "#D9CCE0"),
+        "blue": ("slip", "#465887", "#313B62"),
+        "midnight": ("lining", "#302E52", "#22213E"),
     }[face]
     sewn = toon.toon("undertow_"+label,day,shade,threshold=.102,cast=.71,rim=.48,
                      tones=toon.Tones(half=(.18,.56),deep=(.38,(.67,.71,.87)),contact=.27,hug=.12))
     if not sewn.get("slip_material"):
+        if face in ("silk", "inside", "edge"):
+            # 压褶深度跟着缝份走；内纱保留珠灰，外层仅在倒卷的谷底偏紫。
+            nt = bl.tree(sewn)
+            b = toon.Builder(nt)
+            pressure = b.n("ShaderNodeAttribute", attribute_name="flounce_press").outputs["Fac"]
+            strength = b.ramp(pressure, .08, .89, 0., .79 if face == "silk" else .56)
+            for key, base, deep in (("Base", day, "#CBBBD4"), ("Shade", shade, "#A999B8")):
+                b.link(b.mix(strength, toon.lin(base), toon.lin(deep)), nt.nodes["TOON"].inputs[key])
         toon.finish(sewn,toon.Matter(thread=.082,pitch=.00046,grain=.012,grain_size=.00063,
                                      form=.13,soft=.04,pen=.024,occ=.26,fuzz=.019,trans=.049))
         toon.silk(sewn,broad=.058,narrow=.092,shade=.46,thread=.15,band=.041,wave=.038)
@@ -264,7 +298,7 @@ def _face(chart, p, a, u, v, *, ring, thickness, reverse_u=False):
     return net,uv,weights
 
 
-def _sew(chart,key,p,a,u,v,materials,*,ring,width,thickness,line,reverse_u=False,fluted=False):
+def _sew(chart,key,p,a,u,v,materials,*,ring,width,thickness,line,reverse_u=False,fluted=False,pressure=None):
     net,uv,weights = _face(chart,p,a,u,v,ring=ring,thickness=thickness,reverse_u=reverse_u)
     # 褶根不吐黑，卷边只沿衣口显墨。
     at = v[net.col,net.row]
@@ -278,6 +312,10 @@ def _sew(chart,key,p,a,u,v,materials,*,ring,width,thickness,line,reverse_u=False
         mat = net.mat
     obj = chart.ctx.mesh(key,net.points,net.faces,materials,weights,uv=uv,mat_idx=mat,
                          outline=width,line=line,thick_w=press,normals="keep",crease=0.,fine=1)
+    if pressure is not None:
+        from common import bl
+        attr = bl.layer(bl.mesh(obj), "flounce_press", "FLOAT", "POINT")
+        bl.fill(attr.data, "value", pressure[net.col,net.row].astype(np.float32))
     obj["bias_bound"] = True
     obj["dress_rib_count"] = len(chart.ribs)
     obj["course_count"] = p.shape[1]
@@ -316,48 +354,73 @@ def _paper(number,phase):
     """打褶刀按不等长的纸样移动，弯曲角、经向长度和横移量彼此独立。"""
     from common.gathers import Gathers
     i = np.arange(number)
-    ratio = np.array([.92,1.18,.86,1.04,1.17,.89,1.08,.99,.87,1.095])
-    w = ratio[(i+phase)%len(ratio)]*(1.+.055*np.sin(i*.72+.83*phase))
+    ratio = np.array([.88,1.19,.87,1.08,1.14,.83,1.11,.99,.93,1.09])
+    w = ratio[(i+phase)%len(ratio)]*(1.+.071*np.sin(i*.72+.83*phase))
     marks = np.r_[0., np.cumsum(w)]
-    edges = -np.pi+.065*phase+TAU*marks/marks[-1]
-    peaks = np.array([85.,98.,90.,81.,95.,87.,97.,83.,91.,84.,96.])[(i*3+phase)%11]
+    edges = -np.pi+.054*phase+TAU*marks/marks[-1]
+    peaks = np.array([88.,96.,89.,78.,94.,86.,97.,81.,92.,84.,95.])[(i*3+phase)%11]
     # 向内折的一面落在大折谷后面，朝向开口的一排只翻过接近直角。
-    shear = .106*np.sin(1.84*i+.69*phase)
-    return Gathers(edges,20,peaks,root=18.,power=.66,shear=shear)
+    # The underlayer turns on the smaller inside radius. Keep its lining
+    # just shy of vertical as the second roll emerges past the main hem.
+    if phase:
+        peaks = np.minimum(peaks, 84.)
+    shear = (.041 if phase else .058)*np.sin(1.84*i+.69*phase)
+    return Gathers(edges,24,peaks,root=24.,power=.73,shear=shear)
 
 
-def _ruffle(chart,second):
-    """两层衬边分别翻折。沿蓝缎相同的角和高度求约束包络，余量越过缝口才放开。"""
-    paper = _paper(41 if second else 34,3 if second else 0)
+def _flounce(second):
+    """独立的长短纱纸样。沿共用的蓝缎包络成形，侧摆下放，正面只露一线底衬。"""
+    paper = _paper(35 if second else 27,3 if second else 0)
     i = np.arange(len(paper.peaks))
     amp = paper.smooth(1.+.124*np.sin(2.16*i+.67)+.062*np.cos(.91*i))
-    lace = np.array((0.,.024,.06,.113,.18,.245,.333,.426,.51,.59,.66,.72,.782,.835,.883,.92,.949,.971,.987,1.))
+    lace = np.array((0.,.024,.06,.113,.18,.245,.333,.426,.51,.59,.66,.72,.782,.835,
+                     .883,.92,.941,.957,.971,.987,1.))
+    # 花边与大褶同走经向，但每瓣三枚小扇不随着外缘折回而改变针数。
+    fan = (.5-.5*np.cos(3.*TAU*paper.phase))**.72
+    tension = np.sin(TAU*paper.phase)
+
     def section(t,a,ridge):
-        # 两件不共用根圈和下缘。抬起的侧摆露出更多白褶。
         hip = _window(a)
-        open_out = _ss(.09,.97,t)
-        beach = _tip(a)
-        depth = .108+.016*hip if second else .056+.011*hip
-        up = .016 if second else .040
-        z = beach+up-(up+depth)*t + (.0048*amp*(2.*ridge-1.)+.0056*(amp-1.))*open_out
-        z += .0028*np.sin(3.*a+1.7*second)*t
-        pitch = (.0095+.0075*hip) if second else (.014+.009*hip)
-        gap = (.038 if second else .0115) + (.0015 if second else .0022)*amp
-        # 棱谷朝内，外面只从衣摆以下翻出；第二层比第一层深，错开谷峰。
-        fold = (ridge-.50)*amp*pitch*(.22+1.35*t**.87)
-        release = _ss(.33,.96,t)*(.015 if second else .013)
-        edge = .00092*np.exp(-((t-.943)/.031)**2)
-        return z,fold - gap + release + edge
+        depth = .073+.068*hip if second else .049+.041*hip
+        up = .018 if second else .034
+        z = _tip(a) + up - (up+depth)*t
+        # 正面宽瓣下垂，翻口挂起；有厚度的双滚边开两次小波，不把大褶削成锯齿。
+        turn = (.0065 if second else .0088)*amp*(1.-2.*ridge) + .0035*tension
+        z += (turn+.016*(amp-1.))*_ss(.14,.98,t) - .0024*fan*_ss(.82,1.,t)
+        pitch = (.017+.007*hip) if second else (.022+.008*hip)
+        gap = .053 if second else .017
+        fold = (ridge-.50)*amp*pitch*(.20+1.08*t**1.22)
+        # 余量在越过缎边之后才展开；后层退入前层，防止谷尖在同一高度互穿。
+        release = _ss(.45,.98,t)*(.018 if second else .017)
+        roll = .0012*np.exp(-((t-.945)/.043)**2) - .0014*_ss(.959,1.,t)
+        return z,fold - gap + release + roll
+
     def place(a,z,amount):
-        return _section(a,z)+amount[:,None]*_axes(a)
+        # 白衬在缎面倒褶内侧，不把尖锐的缎面折线再次压到回卷纱上。
+        # 褶座保留外峰包络，谷底内退；越过蓝边后由纱的纸样独立接管。
+        t = np.clip((WAIST-z)/.755,0.,1.)
+        recess = .80*_ss(.018,.085,_tip(a)-z)*_godet(_angle(a),t)
+        return _section(a,z)+(amount-recess)[:,None]*_axes(a)
+
     pleat = paper.loft(lace,section,place)
     p = pleat.points.transpose(1,0,2)
     a = pleat.angle.T
     u,v = np.meshgrid(np.arange(len(p))/len(p),lace,indexing="ij")
+    # 折根在谷里拖出逐渐消退的三角影，沿回折一侧留较短的细影。
+    phase = TAU*paper.phase[:,None]
+    groove = .5+.5*np.cos(phase+.33*(1.-v))
+    pressure = groove**(1.2+4.8*v)*(.88-.47*v) + .21*(1.-v)**2
+    pressure += .16*fan[:,None]*np.exp(-((v-.96)/.023)**2)
+    return p,a,u,v,np.clip(pressure,0.,1.)
+
+
+def _ruffle(chart,second):
+    p,a,u,v,pressure = _flounce(second)
     face = _lace_material("inside" if second else "silk")
     _sew(chart,"flounce_depth" if second else "flounce_snow",p,a,u,v,
          [face,_lace_material("inside"),_lace_material("edge")],ring=True,
-         width=.00109 if second else .00134,thickness=.00087,line="#504057",fluted=True)
+         width=.00109 if second else .00134,thickness=.00087,line="#504057",
+         fluted=True,pressure=pressure)
 
 
 def build(ctx):

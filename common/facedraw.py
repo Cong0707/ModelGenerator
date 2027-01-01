@@ -310,7 +310,8 @@ def lids(s: State) -> tuple[float, float]:
 def frown(s: State) -> float:
     return max(0.0, min(1.0, -s.brow_angle))
 
-def draw_brow(cv: skia.Canvas, s: State, side: int) -> skia.Path:
+def brow_curve(s: State, side: int) -> F64:
+    """Control stations in eye-local millimetres; only the mesh carries pigment."""
     t = frown(s)
     brush = _STYLE["brow"]
     p = np.array(BROW) * (1 - t) + np.array(FROWN) * t
@@ -323,26 +324,7 @@ def draw_brow(cv: skia.Canvas, s: State, side: int) -> skia.Path:
     q[:, 1] += 5.0 * r * (1 - 0.45 * u) - (1.0 + (3.4 + 3.2 * u) * t) * b - 1.1 * s.squint
     lift, bend = brush["lift"]
     q[:, 1] += lift - bend * (2 * u - 1.) ** 2
-    w = brush["widths"]
-    width, colour, opacity, blur = brush["shadow"]
-    brow = taper(q, w, 44)
-    wash = brow if width == 1 else taper(q, [(k, v * width) for k, v in w], 44)
-    cv.drawPath(wash, ink(colour, opacity, blur=blur))
-    if "gradient" in brush:
-        cv.drawPath(brow, ink("#000000", shader=lin(q[0], q[-1], brush["gradient"])))
-        return brow
-    edge, fill, hair = brush["stroke"]
-    cv.drawPath(brow, ink(edge, 0.95, blur=0.05))
-    cv.drawPath(taper(q, [(k, max(0, v - 0.80)) for k, v in w], 44), ink(fill, 0.95, blur=0.07))
-    cv.drawPath(
-        taper(
-            line=sample(q + np.stack([u * 0, 0.72 * np.sin(np.pi * np.clip(u * 1.02, 0, 1)) ** 0.6], 1), 40)[3:],
-            w=[(0, 0), (0.25, 0.30), (0.6, 0.30), (1, 0.05)],
-            n=44,
-        ),
-        ink(hair, 0.35),
-    )
-    return brow
+    return q
 
 
 def _tear_track(cv: skia.Canvas, s: State, side: int) -> None:
@@ -411,7 +393,7 @@ def draw_socket(cv: skia.Canvas, s: State) -> None:
             ink(brush["marks"], al * k, blur=0.14),
         )
 
-NOSE: Final[Place] = (-0.3, -25.2)
+NOSE: Final[Place] = value("facedraw", "nose_anchor")
 
 def facet(s: State) -> skia.Path:
     x, y = NOSE
@@ -691,16 +673,12 @@ def draw_face(
     mc.restore()
     for sd in (-1, 1):
         eye(cv, sd)
-        eye(mc, sd)
         draw_socket(cv, s)
-        bp = draw_brow(cv, s, sd)
-        mc.drawPath(bp, ink("#FFFFFF", 0.97, blur=0.10))
         if "lid_light" in _STYLE and s.shut(sd) < .72:
             _lid_light(cv)
         if "cheek_tear" in _STYLE:
             _tear_track(cv, s, sd)
         cv.restore()
-        mc.restore()
     out = arr(su)
     out[..., 3] = arr(mk)[..., 0]
     if not with_glow:

@@ -26,8 +26,8 @@ def _fibres(rgb, x, y, angle, radius):
     body = _soft(root, root + .18, radius) * _soft(tip + .11, tip - .12, radius)
     body *= .18 + .82 * _soft(-.49, .21, y)
     rays = .52 * blades + .33 * threads + .49 * bleed
-    _glaze(rgb, (15, 31, 112), .34 * body * _soft(.01, -1.14, rays))
-    _glaze(rgb, (133, 224, 255), .42 * body * _soft(.09, 1.32, rays))
+    _glaze(rgb, (15, 31, 112), .21 * body * _soft(.01, -1.14, rays))
+    _glaze(rgb, (133, 224, 255), .235 * body * _soft(.09, 1.32, rays))
     return blades
 
 
@@ -39,7 +39,7 @@ def _caustic(rgb, x, y, blades, paint):
     light = .51 + .34 * np.cos(8. * x + 1.53) + .12 * np.sin(20. * x)
     _glaze(rgb, paint["heart"], .54 * arc * _soft(.16, .012, np.abs(wave + .146)))
     _glaze(rgb, paint["pool"], arc * _soft(.156, .043, np.abs(wave)) * (.45 + .50 * light))
-    _glaze(rgb, (207, 255, 255), arc * light * _soft(.058, .014, np.abs(wave - .012)))
+    _glaze(rgb, (195, 240, 255), .54 * arc * light * _soft(.058, .014, np.abs(wave - .012)))
     lip = bend - .52 + .014 * np.sin(15. * x)
     lip = _soft(.03, .27, x) * _soft(.61, .43, x) * _soft(.022, .004, np.abs(lip))
     _glaze(rgb, (153, 238, 255), .72 * lip * _soft(.22, .36, y))
@@ -53,9 +53,10 @@ def _reflections(rgb, u, v, x, y, origin):
     dx, dy = u - gx, v - gy
     spot = np.hypot((dx + .23 * dy) / .102, dy / .109)
     spot += .035 * np.sin(34. * dx + 14. * dy) * np.cos(25. * dy)
-    _glaze(rgb, (173, 207, 255), .46 * _soft(1.29, .93, spot))
+    _glaze(rgb, (143, 150, 231), .29 * _soft(2.15, .78, spot))
+    _glaze(rgb, (197, 219, 255), .58 * _soft(1.31, .93, spot))
     _glaze(rgb, (255, 254, 255), _soft(1.03, .94, spot))
-    pin = np.hypot((dx - .452) / .049, (dy - .118) / .042)
+    pin = np.hypot((dx - .428) / .037, (dy - .13) / .034)
     _glaze(rgb, (249, 253, 255), _soft(1.09, .84, pin))
     # 侧缘的短反光内尖外钝，左右错位，不与主点连成一排。
     for side, height, reach, slope, width in ((-1, .084, .201, -.17, .048),
@@ -89,6 +90,14 @@ def _wash_rows(u, v, paint, stops, edge):
         mix = _soft(1.035, .795, radius)
         for channel, row in enumerate(zip(*tone, strict=True)):
             rgb[..., channel] += mix * np.interp(v + .106, stops, row)
+    # 深紫的睫影渐透至钴蓝，虹膜下半保留一整瓣散射光，不叠硬白光圈。
+    veil = _soft(.24, -.45, y+.09*x) * _soft(.99, .71, radius)
+    _glaze(rgb, (62, 50, 109), .33 * veil)
+    window = np.hypot((x+.043)/.85, (y-.38+.10*x)/.59)
+    _glaze(rgb, (94, 148, 213), .44 * _soft(1.32, .66, window))
+    drop = np.hypot((x+.039+.045*y)/.41, (y-.64-.052*x)/.336)
+    _glaze(rgb, (178, 221, 246), .79 * _soft(1.33, .54, drop))
+    _glaze(rgb, (219, 238, 245), .52 * _soft(.91, .26, drop))
     # 外缘比水光深一层，内侧沿辐射纹起伏，外侧仍平顺接回眼白。
     rim = radius + .006 * np.sin(12. * angle) + .003 * np.sin(27. * angle + 3. * y)
     flank = 1. - .37 * _soft(.42, .88, y)
@@ -103,7 +112,7 @@ def _wash_rows(u, v, paint, stops, edge):
     _glaze(rgb, (18, 42, 127), .58 * _soft(1.41, .96, pupil))
     _glaze(rgb, paint["pupil"], _soft(1.06, .96, pupil))
     _glaze(rgb, paint["core"], _soft(.95, .51, pupil) * _soft(-.97, .16, sy))
-    _glaze(rgb, (43, 80, 157), .74 * _soft(.45, .90, sy) * _soft(.98, .74, pupil))
+    _glaze(rgb, (57, 89, 162), .78 * _soft(.45, .90, sy) * _soft(.98, .74, pupil))
     _reflections(rgb, u, v, x, y, paint["glint_origin"])
     return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
 

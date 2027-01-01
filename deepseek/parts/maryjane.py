@@ -13,13 +13,13 @@ from .footwear import Cut
 _ANGLE = np.arange(144)*(2.*np.pi/144)
 _FOOTPRINT = CubicSpline(
     (-134., -126., -112., -91., -72., -52., -32., -12., 8., 28., 46., 56., 61.),
-    ((49., 61.), (49., 60.), (49.5, 55.9), (50.4, 49.), (51., 44.6), (51.8, 40.4),
-     (52.2, 36.), (50.1, 34.4), (48.7, 37.7), (48.3, 43.), (48., 50.5),
-     (48., 56.3), (48., 58.)),
+    ((48.8, 53.8), (48.9, 53.6), (49.2, 52.2), (50.2, 47.8), (51., 43.9), (51.8, 40.5),
+     (52.2, 36.), (50.1, 34.4), (48.7, 37.7), (48.3, 42.9), (48., 49.7),
+     (48., 54.2), (48., 55.8)),
 )
 _SEAT = PchipInterpolator(
     (-137., -124., -108., -92., -70., -57., -46., -34., -17., 0., 20., 40., 64.),
-    (17.9, 15.4, 13., 12.45, 12.45, 13.3, 15.8, 22.6, 35.1, 45.8, 52.3, 54.1, 55.1),
+    (15.6, 13.1, 11., 10.45, 10.45, 11.4, 14.6, 21.8, 35.1, 45.8, 52.3, 54.1, 55.1),
 )
 
 
@@ -35,10 +35,18 @@ def _bottom(a, extra=0.):
     return np.stack((x, y, _SEAT(y)), -1)
 
 
+def _quarters(a):
+    """领口两侧的提量随前帮延续，不能单独抬口沿而把内壁压进脚趾。"""
+    # 在前中缝按有符号角度取样，保证首尾两侧的提量与切线连续。
+    phase = np.arctan2(np.sin(a), np.cos(a))
+    return np.sin(1.85*phase)**2 * ease(.12, .72, np.cos(a))
+
+
 def _mouth(a):
-    # Three registries: low tongue, medial/lateral scoop, the high backseam.
-    s = 4.55 + 4.5*(1.-np.cos(a))
-    u = a + .30*np.sin(2.*a) + .19*np.sin(a)
+    # 领口前低后高，搭带下方两侧微抬，正面露出圆 U 形白袜。
+    c = np.cos(a)
+    s = 4.23 + 4.48*(1.-c) + .52*np.sin(a)**2 + .84*_quarters(a)
+    u = a + .19*np.sin(2.*a) + .13*np.sin(a)
     return hosiery.outside(s, u, 3.85)
 
 
@@ -50,14 +58,24 @@ def _shell(a, t):
     mid = 1. - bow - heel
     d = end - start
     p, q = start.copy(), end.copy()
-    p[..., 0] += (2.2 + 3.8*bow + 3.*heel)*np.sin(a)
-    p[..., 1] += -2.1*bow + 2.4*heel
-    p[..., 2] += d[..., 2]*(.43*mid + .82*bow + .33*heel)
-    q[..., 0] += (2.3 + 5.2*bow + 3.*heel)*np.sin(a)
-    q[..., 1] += -24.7*bow + 7.1*heel
-    q[..., 2] -= d[..., 2]*(.27*mid + .065*bow + .37*heel)
+    # 掌底略向内收，楦身由前掌两侧托起。趾冠靠近大趾，外侧较早向下翻。
+    p[..., 0] += (2.2 + 3.5*bow + 3.*heel)*np.sin(a)
+    p[..., 1] += -3.6*bow + 2.4*heel
+    p[..., 2] += d[..., 2]*(.44*mid + .78*bow + .33*heel)
+    q[..., 0] += (2.4 + 4.5*bow + 3.*heel)*np.sin(a)
+    q[..., 1] += -28.2*bow + 7.1*heel
+    q[..., 2] -= d[..., 2]*(.27*mid + .064*bow + .37*heel)
     v = t[..., None]
-    return (1.-v)**3*start + 3.*v*(1.-v)*((1.-v)*p + v*q) + v**3*end
+    skin = (1.-v)**3*start + 3.*v*(1.-v)*((1.-v)*p + v*q) + v**3*end
+    rise = t*(1.-t)
+    side = _quarters(a)
+    skin[..., 0] += 3.*rise*np.sin(a)*(3.05*side + .91*ease(.1,.48,np.cos(a)))
+    skin[..., 1] -= 4.1*rise*side
+    crown = np.sin(a) + .058
+    skin[..., 2] += 4.*rise*bow*(1.65-8.1*crown**2)
+    # 后跟缝在同一张皮片上压入浅槽，翻边与衬里仍共边。
+    skin[..., 1] -= 2.4*rise*heel*np.exp(-(np.sin(a)/.066)**2)
+    return skin
 
 
 def _cut(a, t):
@@ -72,10 +90,11 @@ def _upper():
     steps = np.r_[0., .012, .034, np.linspace(.07, .92, 19), .957, .982, 1.]
     p, n, v = _cut(a, steps[:, None])
     # A line of burnished leather turns around the mouth, meeting the recessed kidskin.
-    top = p[-1] - 1.05*n[-1]
-    rim = [top + 1.05*(np.cos(q)*n[-1] + np.sin(q)*v[-1])
+    lip = .88
+    top = p[-1] - lip*n[-1]
+    rim = [top + lip*(np.cos(q)*n[-1] + np.sin(q)*v[-1])
            for q in np.pi*np.arange(1, 8)/8]
-    ins = p - 2.1*n
+    ins = p - 2.*lip*n
     skin = np.concatenate((p, rim, ins[::-1]))
     roll = len(p)-2
     kind = np.zeros((len(skin), 1), dtype=int)
@@ -87,6 +106,11 @@ def _upper():
     upper = Cut("mj_upper", "kid roll suede", .00162)
     upper.add(skin, kind, annular=True, taper=edge[:, None])
     return upper
+
+
+def _tread(y):
+    # 掌部与跟底同落零高，足弓处的外底削薄，向跟座顺接。
+    return np.maximum(0., _SEAT(y) - 10.65 + 4.4*ease(-48., 15., y))
 
 
 def _soles():
@@ -102,14 +126,13 @@ def _soles():
             np.array([0, 0, 0, 0, 1, 1, 2])[:, None])
     # Forefoot contact and the heel lift share z=0. The waist springs above that plane.
     sole = Cut("mj_sole", "rubber sole welt", .00147)
-    profile = ((-.63, 0., 0), (.24, .043, 0), (.71, .108, 0), (.92, .251, 1),
-               (.95, .68, 1), (.91, .79, 1), (.67, .86, 2), (.42, .92, 2),
-               (.47, .98, 2), (.18, 1., 2))
+    profile = ((-2.75, 0., 0), (-1.73, .062, 0), (-.74, .144, 0), (.15, .265, 1),
+               (.58, .59, 1), (.52, .74, 1), (.29, .84, 2), (.13, .90, 2),
+               (.27, .97, 2), (.08, 1., 2))
     tiers = []
     for dr, step, _ in profile:
         points = _bottom(a, dr)
-        y = points[:, 1]
-        contact = np.maximum(0., points[:, 2] - 12.65 + 3.5*ease(-48., 12., y))
+        contact = _tread(points[:, 1])
         points[:, 2] = contact + step*(points[:, 2] - 2.13 - contact)
         tiers.append(points)
     sole.add(tiers, np.array([m for _, _, m in profile[:-1]])[:, None])
@@ -120,21 +143,21 @@ def _heel():
     # Squared breast, softer rounded back. A shallow neck keeps it from reading as a peg.
     a = np.arange(64)*(2.*np.pi/64)
     u, v = np.sin(a), -np.cos(a)
-    norm = (np.abs(u)**4 + np.abs(v)**4)**.25
+    norm = (np.abs(u)**3.45 + np.abs(v)**3.45)**(1./3.45)
     u, v = u/norm, v/norm
     tiers = []
-    # height, lateral and sagittal radii, centre of pressure, tread/stack/welt
-    shape = ((0., 20.4, 18.7, 34.5, 0), (.46, 21.3, 19.5, 34.5, 0),
-             (1.15, 21.6, 19.8, 34.5, 0), (4.35, 21.6, 19.8, 34.5, 0),
-             (4.78, 21.3, 19.6, 34.5, 2), (5.15, 21.9, 20., 34.5, 1),
-             (6.15, 22., 20.1, 34.5, 1), (18., 22.5, 20.6, 34., 1),
-             (30., 23.4, 21.6, 33.5, 1), (37., 24.7, 22.9, 33., 1),
-             (41., 25.9, 24.3, 32.4, 1), (43., 26.5, 24.6, 32.3, 2),
-             (45., 26.8, 24.8, 32.3, 2), (47., 26.6, 24.6, 32.3, 2))
+    # 上段逐渐外放托住鞋跟，中心线微微后倾。顶口直接取同一张外底的高度。
+    shape = ((0., 18.5, 15.8, 35.2, 0), (.46, 19.3, 16.4, 35.2, 0),
+             (1.15, 19.6, 16.8, 35.2, 0), (3.55, 19.6, 16.8, 35.2, 0),
+             (3.92, 19.3, 16.6, 35.2, 2), (4.25, 19.9, 17., 35.2, 1),
+             (5.15, 20., 17.1, 35.2, 1), (18., 20.3, 17.7, 35., 1),
+             (31., 21.2, 18.6, 34., 1), (40., 22.9, 20.6, 32.8, 1),
+             (44., 24.4, 21.9, 32.2, 1), (46., 25.1, 22.4, 32.0, 2),
+             (47.4, 25.4, 22.9, 32., 2), (48.5, 25.1, 22.6, 32., 2))
     for z, w, d, axis, _ in shape:
-        x = 48.35 + u*w*(1.-.17*np.maximum(v, 0.)**3)
-        y = axis + v*d*(1.-.29*np.maximum(v, 0.)*u*u)
-        lift = (_SEAT(y) - 54.)*ease(30., 45., z)
+        x = 48.35 + u*w*(1.-.15*np.maximum(v, 0.)**3)
+        y = axis + v*d*(1.-.26*np.maximum(v, 0.)*u*u)
+        lift = (_tread(y) - 47.75)*ease(31., 47.4, z)
         tiers.append(np.stack((x, y, z+lift), -1))
     heel = Cut("mj_heel", "rubber kid welt", .00152)
     heel.add(tiers, np.array([q[-1] for q in shape[:-1]])[:, None])
@@ -145,7 +168,7 @@ def _cross(a, b, lift):
     """Distance b runs along the grain of the strap. Set the fastening on the outside quarter."""
     a, b, lift = np.broadcast_arrays(a, b, lift)
     side = np.abs(a)
-    s = 9.32 - 1.12*(1.-np.cos(a)) + b/(12.65 + 5.9*np.sin(a)**2)
+    s = 9.76 - 1.42*(1.-np.cos(a)) + b/(12.65 + 5.9*np.sin(a)**2)
     stand = .54 + 4.16*ease(.83, 1.69, side)
     return hosiery.outside(s, a, stand + lift)
 
@@ -210,18 +233,19 @@ def _seams():
 
 
 def _bezel():
-    # Quarter circles joined by long and short flats. The return is hollow and bevelled
-    # on both sides; all four corners bend with the strap, including the small pin.
+    # 窄腰、两端微张的镂空金扣。四边取同一条弯曲搭带的法向，扣舌嵌入眼孔。
     lock = Cut("mj_clasp", "gold welt", .00052, "#553743")
-    a0 = 1.22
+    a0 = 1.135
     def mount(x, y, height):
-        return _cross(a0 + x/26., y, height)
+        return _cross(a0 + x/28.5, y, height)
     def frame(inset, height):
-        arc = np.pi*.5*(np.arange(4)[:, None] + np.linspace(0., 1., 7))
+        arc = np.arange(56)*np.pi/28
         u, v = np.cos(arc), np.sin(arc)
-        x = np.array([1, -1, -1, 1])[:, None] * 4.62 + (3.6-inset)*u
-        y = np.array([1, 1, -1, -1])[:, None] * 9.15 + (3.6-inset)*v
-        return mount(x.ravel(), y.ravel(), height)
+        radius = (np.abs(u)**3.6 + np.abs(v)**3.6)**(1./3.6)
+        u, v = u/radius, v/radius
+        x = (7.12 - inset + 1.59*v*v)*u
+        y = (12.52 - inset + .83*u*u)*v
+        return mount(x, y, height)
     section = ((.36, 1.94), (.09, 2.17), (0., 2.53), (0., 3.74), (.19, 4.20),
                (.65, 4.45), (1.84, 4.45), (2.29, 4.15), (2.49, 3.72), (2.49, 2.5),
                (2.35, 2.15), (2.09, 1.94))
@@ -229,9 +253,13 @@ def _bezel():
     # The tongue rolls over the buckle then dips into the cinched eye.
     a = np.arange(12)*np.pi/6
     bar = [mount(x, r*np.cos(a), h+r*np.sin(a))
-           for x, r, h in ((-8.2,.46,4.1), (-7.44,1.02,4.49), (-5.9,.88,4.45),
-                           (-2.35,.77,3.97), (-.45,.75,3.39), (.45,.66,2.3), (.69,.30,1.96))]
+           for x, r, h in ((-7.24,.46,4.1), (-6.8,1.07,4.49), (-5.6,.93,4.45),
+                           (-2.35,.83,3.97), (-.45,.81,3.39), (.45,.66,2.3), (.69,.30,1.96))]
     lock.add(bar)
+    # 扣舌的铆头略高于金框内沿，在正、侧两面都能读出明暗不同的切面。
+    stud = [mount(-5.81+r*np.cos(a), r*np.sin(a), z)
+            for r, z in ((1.63, 3.9), (2.18, 4.42), (2.02, 5.10), (1.38, 5.64), (.66, 5.86))]
+    lock.add(stud)
     eyes = Cut("mj_eyelets", "welt roll")
     for x in (-13.45, .46, 13.45):
         eye = [mount(x+r*np.cos(a), r*np.sin(a), d)

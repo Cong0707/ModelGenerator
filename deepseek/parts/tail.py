@@ -18,35 +18,40 @@ def _smooth(lo,hi,value):
     return x*x*(3.-2.*x)
 
 
-def _axis():
-    # X/Y/Z、横半径、背腹半径。接根段向后展开，收腰处曲率比尾鳍展翼更早反向。
-    return np.asarray([
-        (0.,87.7,1055.05, 4.6,2.1), (0.,94.1,1052.8, 6.3,3.0),
-        (.1,103.5,1048.5,9.4,5.6), (.6,119.,1037.,15.7,11.8),
-        (1.,150.,1011.,27.,18.4), (1.,183.,969.,40.,26.2),
-        (-1.,218.,916.,51.3,32.7), (3.,254.,853.,56.9,39.),
-        (22.,293.,785.,57.,39.2), (68.,332.,714.,51.4,36.8),
-        (130.,360.,650.,44.6,32.7), (198.,378.,601.,38.2,29.3),
-        (269.,401.,566.,32.9,25.2), (327.,437.,557.,28.6,22.7),
-        (380.,481.,576.,25.2,20.0), (421.,514.,616.,22.8,17.3),
-        (445.,528.,666.,18.4,15.2), (450.,529.,705.,17.35,14.1),
-        (451.,530.,725.,25.,12.5), (451.,530.,742.,47.6,12.),
-        (451.,530.,759.,76.,12.45), (451.,530.,770.,97.,12.2),
-        (451.,530.,777.,109.,11.8),
-    ])
+# 皮膜放样：X/Y/Z、横半径、背腹半径。首段贴近后中缝但不穿过缎面，沿腰结下缘出射。
+# 先横越垂带再向下沉，让尾腹从裙侧自然转出。过弯后沿鳍颈减薄，末段与双叶共用展向。
+_SADDLE = 97.
+_LOFT = np.array([
+    (0.,79.6,1056.8, 4.6,2.1), (0.,89.3,1055.7, 6.5,3.5),
+    (0.,102.8,1048.8, 9.6,6.8), (0.,120.,1035.,15.8,11.7),
+    (-1.,149.,1010.,25.8,17.3), (0.,184.,971.,41.,26.8),
+    (13.,220.,924.,55.,34.), (48.,254.,870.,58.7,37.),
+    (99.,281.,826.,55.5,35.3), (154.,301.5,781.,53.,36.4),
+    (208.,306.,731.,50.,37.), (249.,304.,675.,47.,37.),
+    (276.,308.,619.,46.,36.), (300.,313.,579.,44.,35.),
+    (327.,331.,556.,41.,33.), (353.,362.,558.,38.,31.),
+    (376.,397.,589.,32.,27.), (395.,425.,647.,24.,20.),
+    (405.,440.,707.,18.9,16.5), (407.,441.5,725.,22.8,15.9),
+    (407.,441.5,743.,36.,16.6), (407.,441.5,762.,60.,17.8),
+    (407.,441.5,777.,81.,18.3), (407.,441.5,789.,_SADDLE,18.4),
+])
 
 
 def _bend():
-    lines = _axis()
-    lengths = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(lines[:,:3],axis=0),axis=1))]
-    spine = CubicSpline(lengths,lines[:,:3],axis=0,bc_type="natural")
-    thickness = PchipInterpolator(lengths,lines[:,3:],axis=0)
+    # 后中缝的皮膜略长于腰内的固定骨，起点与缎面留出收边余量。
+    # 离开根部后，鳍颈、合鳍关节和皮膜共轴，二者共享同一弧长刻度。
+    centre = _LOFT[:,:3].copy()
+    centre[:3] = ((0.,87.7,1055.05), (0.,94.1,1052.8), (.1,103.5,1048.5))
+    lengths = np.r_[0.,np.cumsum(np.linalg.norm(np.diff(centre,axis=0),axis=1))]
+    spine = CubicSpline(lengths,centre,axis=0,bc_type="natural")
+    guide = CubicSpline(lengths,_LOFT[:,:3],axis=0,bc_type="natural")
+    thickness = PchipInterpolator(lengths,_LOFT[:,3:],axis=0)
     # 加密颈收口、鞍面和入腰的翻边，沿脊柱弧长近似等距，而非均匀时间。
     step = np.maximum(4,np.ceil(np.diff(lengths)/6.2).astype(int))
     q = np.concatenate([np.linspace(lo,hi,n,endpoint=False)
                         for lo,hi,n in zip(lengths[:-1],lengths[1:],step,strict=True)]+[lengths[-1:]])
-    p = spine(q)
-    tangent = _unit(spine(q,1))
+    p = guide(q)
+    tangent = _unit(guide(q,1))
     X = np.zeros_like(tangent)
     X[0] = (1.,0.,0.)
     for i in range(1,len(p)):
@@ -54,10 +59,10 @@ def _bend():
         h = tangent[i-1]+tangent[i]
         X[i] = _unit(X[i-1]-h*(np.dot(X[i-1],tangent[i])/np.dot(h,tangent[i])))
     Y = _unit(np.cross(tangent,X))
-    outward = _unit(np.array([.764,.645,0.]))
+    outward = _unit(np.array([.69,.724,0.]))
     turn = np.arctan2(outward@Y[-1],outward@X[-1])
     axis = q/lengths[-1]
-    bias = turn*_smooth(.181,.941,axis) + .102*np.sin(2.*np.pi*axis)**3
+    bias = turn*_smooth(.19,.921,axis) + .064*np.sin(2.*np.pi*axis)**3
     axial = X*np.cos(bias[:,None]) + Y*np.sin(bias[:,None])
     dorsum = _unit(np.cross(tangent,axial))
     # 最后两站锁定展翼平面，中脊偏锋向上延成两叶之间的细凹。
@@ -116,25 +121,23 @@ def _shaft(net):
     last = None
     for j,q in enumerate(t):
         # 由不等厚的水滴截面过渡到前厚后薄的扁带；中脊两面略凹，形成叉口。
-        flare = _smooth(.936,1.,q)
-        pad = .064*np.exp(-((q-.273)/.177)**2)
+        flare = _smooth(.924,1.,q)
+        pad = .094*np.exp(-((q-.334)/.214)**2)*(1.-flare)
         cross = r[j]*c*(1.+pad*s)
-        valley = .68*flare*np.exp(-(c/.23)**2)
-        depth = h[j]*s*(1.-valley+.048*np.sin(2*theta+.83)*np.sin(np.pi*q))
-        tip_raise = flare*(5.2*c*c+6.5*c)
+        valley = .72*flare*np.exp(-(c/.24)**2)
+        depth = h[j]*s*(1.-valley+.038*np.sin(2*theta+.83)*np.sin(np.pi*q))
+        # 厚边略向前卷。出颈时脊面变平，给内弧留出一条渐收的凹折。
+        tip_raise = flare*(4.8*c*c+2.3*c)
         curve = p[j]+cross[:,None]*X[j]+depth[:,None]*Y[j]
         curve[:,2] += tip_raise
-        sky = .421+.235*c+.07*s+.026*np.sin(theta*3.-q*4.)-.127*valley
-        # 收腰内侧的两道微脊延续到鳍面；以弧长而不是世界轴绘制。
-        flow = np.sin(theta-.43*np.sin(2.8*q+.14))
-        vein = np.exp(-((flow-.27)/.083)**2) * np.exp(-((q-.59)/.34)**2)
-        sky -= .066*vein
-        light = np.exp(-((c-.7-.11*np.sin(8*q))/.064)**2)
-        stream = light*(.13+.31*np.exp(-((q-.31)/.081)**2)+.32*np.exp(-((q-.735)/.062)**2))
-        crest = _smooth(.896,.991,c)*(.12+.54*np.exp(-((q-.72)/.106)**2))
-        star = np.exp(-((s-.91+.41*(q-.32))/.075)**2-((q-.27)/.043)**2)
-        shard = np.exp(-((c-.58-.31*(q-.72))/.051)**2-((q-.72)/.057)**2)
-        stream += .39*star+.42*shard
+        # 柄身以宽色面承托背脊；短反光只出现在受力起伏，不画贯通的管状亮线。
+        sky = .448+.184*c+.082*s+.036*np.sin(2.*theta-4.*q)-.138*valley
+        flow = np.sin(theta-.36*np.sin(3.1*q+.14))
+        sky -= .057*np.exp(-((flow-.23)/.157)**2-((q-.57)/.35)**2)
+        turn = np.exp(-((q-.76)/.104)**2)
+        stream = .23*turn*np.exp(-((c-.66-.13*np.sin(8*q))/.134)**2)
+        stream += .39*np.exp(-((s-.89+.65*(q-.27))/.082)**2-((q-.27)/.057)**2)
+        crest = _smooth(.87,.998,c)*(.103+.18*turn)
         pigment = np.column_stack((sky,stream,crest))
         now = net.ring(curve,q,pigment,.62+.38*_smooth(.006,.115,q)-.17*flare)
         if last is None:
@@ -154,18 +157,18 @@ def _shaft(net):
 
 
 def _outline(sign):
-    # 高度、近缘、远缘、翼身半厚、纵向拱度。前后边错开，两个尖端呈收勾而非直线剪切。
+    # 离鞍高度、内弧、外弧、半厚、弦拱。外侧先张开再回勾；两叶尖只作轻微错峰。
     if sign > 0:
-        return ((0,0,109,11.8,0.),(8,2.,120,11.8,-1.),(19,7.3,133,11.7,-2.1),
-                (34,18,148,10.4,-2.9),(48,35,160,9.1,-.8),(62,59,169,7.82,1.3),
-                (75,91,176,6.45,4.),(86,122,181.5,5.19,6.),(96,145,185.,4.2,8.2),
-                (107,163,187.4,3.41,9.1),(120,177.2,188.2,2.28,8.1),(126,182.2,187.2,1.4,7.9),
-                (128.4,185.,185.,0.,7.6))
-    return ((0,0,109,11.8,0.),(9,1.8,120.6,11.8,.44),(21,7.3,131.8,11.7,1.85),
-            (35,19.6,142.,10.35,3.6),(45,36.8,148.7,9.1,4.7),(56,63.3,155.,7.66,5.2),
-            (67,92,159.6,6.58,4.9),(79,116.6,162.2,5.63,3.1),(90,136.1,163.3,4.1,.84),
-            (98,147,163.5,3.1,-.7),(105,155.4,162.9,1.89,-1.4),(107.8,159.,161.8,1.23,-2.),
-            (109.2,160.4,160.4,0.,-2.6))
+        return ((0,0,_SADDLE,18.4,0.), (9,1.1,107.,18.9,-.9), (22,4.1,119.8,19.2,-2.6),
+                (35,10.,130.2,18.7,-3.9), (48,21.,138.,17.2,-3.6), (58,38.,142.6,15.4,-2.3),
+                (69,65.,146.2,12.8,.1), (80,94.5,148.6,10.2,2.9), (91,117.,149.6,7.9,5.3),
+                (101,131.,149.1,5.55,6.5), (108,138.,147.9,3.75,6.8),
+                (111.4,141.5,146.6,2.35,6.7), (113.,144.3,144.3,0.,6.5))
+    return ((0,0,_SADDLE,18.4,0.), (9,1.1,107.,18.8,.6), (21,3.8,118.4,19.1,1.8),
+            (34,10.2,128.2,18.5,3.7), (46,21.,135.3,16.8,4.7), (56,39.,139.9,15.1,4.9),
+            (66,65.,143.,12.2,4.5), (76,94.,145.,10.,2.8), (86,115.,145.8,7.6,.48),
+            (96,128.,145.5,5.6,-1.4), (103,134.9,144.,3.72,-2.7),
+            (106.4,138.3,142.9,2.22,-3.2), (108.,140.5,140.5,0.,-3.5))
 
 
 def _fluke(net,half,sign,origin,X,Y):
@@ -188,23 +191,20 @@ def _fluke(net,half,sign,origin,X,Y):
         # 先从共同鞍形外缘展开，再使片面在各自外锋下收窄、提尖。
         opening = _smooth(0.,.7,v)
         x = .5*((far-near)*c+far+near)
-        u = (1.-blend)*(near+(far-near)*r0*sign/109.) + blend*x
-        d = height*s*(1.-.16*c)+bow
+        u = (1.-blend)*(near+(far-near)*r0*sign/_SADDLE) + blend*x
+        # 圆阔的水翼截面，肉厚向内弧偏移，外锋有缓慢回拱。尖端随弦宽收束。
+        d = height*s*(1.-.17*c) + bow + .19*height*(1.-c*c)
         q = (1.-blend)*q0+blend*d*sign
         zrise = z + (1.-opening)*z0
         pos = origin+sign*u[:,None]*X+q[:,None]*Y
-        pos[:,2] += zrise + sign*opening*.084*u
-        tone = .44+.09*sign*s+.18*c+.19*(1.-v)-.052*np.sin(5.*c+v*4.)
-        gleam = np.exp(-((c+.70-.1*np.sin(v*9.))/.132)**2)*(.14+.46*np.exp(-((v-.48)/.13)**2))
-        edge = _smooth(.72,.975,-c)*.76+.11*_smooth(.58,.99,c)
-        # 细碎的月牙高光从前缘略向内攀，在帽尖之前退掉。
-        plane = _smooth(.05,.43,v)*(1.-_smooth(.75,1.,v))
-        quill = c + .68 - .17*np.sin(4.16*v + .45*sign)
-        flare = np.exp(-((v-.53)/.146)**2)
-        gleam += .52*flare*np.exp(-(quill/.103)**2)
-        gleam += .38*np.exp(-((quill-.19)/.050)**2-((v-.58)/.065)**2)
-        tone += plane*(.076*np.sin(7.42*quill+.28)-.083*np.exp(-((c-.41*v)/.196)**2))
-        edge *= 1.+.115*np.sin(9.*v+.37*sign)
+        pos[:,2] += zrise + sign*opening*.016*u
+        # 向上弯的内弧用蓝紫晕色连至鞍沟，体色横跨大面，外缘只留一道柔光。
+        tone = .476+.079*sign*s-.138*c+.094*v-.09*_smooth(.72,1.,c)
+        quill = c + .72 - .15*np.sin(4.16*v + .45*sign)
+        crown = np.exp(-((v-.57)/.26)**2)
+        gleam = .31*crown*np.exp(-(quill/.164)**2)
+        gleam += .17*np.exp(-((quill-.23)/.093)**2-((v-.65)/.109)**2)
+        edge = _smooth(.74,.997,-c)*(.18+.31*crown)+.066*_smooth(.67,.99,c)
         tint = np.column_stack((tone,gleam,edge))
         pigment = root_color*(1.-blend)+tint*blend
         ids = net.ring(pos,1.,pigment,.72-.18*v)
@@ -212,7 +212,7 @@ def _fluke(net,half,sign,origin,X,Y):
         half = ids
     cap = origin+sign*(a[-1,1]*X+a[-1,4]*Y)
     cap[2] += total
-    cap[2] += sign*.084*a[-1,1]
+    cap[2] += sign*.016*a[-1,1]
     net.close(half,cap,1.,np.array([.67,.15,.51]),.46,(.18 if sign>0 else .34,.96))
 
 
@@ -225,9 +225,9 @@ def _skin(mat,ob,pigment):
     bl.fill(sea.data,"vector",np.clip(pigment,0.,1.).astype(np.float32).ravel())
     vec = b.n("ShaderNodeAttribute", attribute_name="whale_glaze").outputs["Vector"]
     main,flash,lift = b.sep(vec)
-    light = ((0.,"#2E315A"),(.23,"#393F6D"),(.44,"#444F85"),
-             (.61,"#4B5686"),(.84,"#535F90"),(1.,"#626FA0"))
-    dark = ((0.,"#222340"),(.32,"#2F3459"),(.54,"#343A67"),(.74,"#3D487A"),(1.,"#495483"))
+    light = ((0.,"#30305C"),(.23,"#424275"),(.44,"#4C5186"),
+             (.61,"#555D92"),(.84,"#626CA2"),(1.,"#6A78AC"))
+    dark = ((0.,"#282748"),(.32,"#35365F"),(.54,"#3D426F"),(.74,"#465084"),(1.,"#515B8A"))
     for key,hues,blue,day in (("Base",light,"#728AC6","#97B6DE"),
                               ("Shade",dark,"#54669B","#758DBF")):
         water = toon.color_ramp(tree,main,hues)

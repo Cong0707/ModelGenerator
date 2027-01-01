@@ -15,9 +15,7 @@ _SECTIONS = {
         (-3.8, -0.0498), (-3.0, -0.0532), (-1.0, -0.0554), (3.5, -0.0567),
         (10.0, -0.0583), (13.5, -0.0597), (16.5, -0.0615), (19.5, -0.0640),
         (22.2, -0.0655), (24.8, -0.0659), (26.2, -0.0668), (27.8, -0.0697),
-        (30.5, -0.0707), (33.5, -0.0711), (37.9, -0.0732), (43.3, -0.0774),
-        (48.1, -0.0803), (51.3, -0.0814), (53.0, -0.0805), (56.3, -0.0756),
-        (59.9, -0.0713), (63.3, -0.0685), (66.8, -0.0668), (70.5, -0.0656),
+        (30.5, -0.0707), (33.5, -0.0711), (37.9, -0.0732), (70.5, -0.0656),
         (75.0, -0.0649), (83.0, -0.0645), (92.0, -0.0652), (102.0, -0.0673),
         (113.0, -0.0695), (125.0, -0.0705),
     ],
@@ -70,8 +68,8 @@ _DETAIL = {
     "nose_width": [
         (1.5250, 0.0060),
         (1.5350, 0.0068),
-        (1.5420, 0.0076),
-        (1.5480, 0.0070),
+        (1.5420, 0.0082),
+        (1.5480, 0.0081),
         (1.5550, 0.0062),
         (1.5640, 0.0066),
         (1.5740, 0.0082),
@@ -79,7 +77,7 @@ _DETAIL = {
         (1.6000, 0.0180),
         (1.6200, 0.0260),
     ],
-    "nose_power": ([1.535, 1.547, 1.565, 1.60], [1.9, 1.6, 1.7, 2.0]),
+    "nose_power": ([1.535, 1.547, 1.565, 1.60], [1.9, 1.95, 1.7, 2.0]),
     "lip_width": ([1.508, 1.516, 1.5215, 1.527, 1.533], [0.0120, 0.0115, 0.0130, 0.0145, 0.0130]),
     "lip_blend": (1.5385, 1.5295),
     "socket": (0.0005, 0.0072, 0.032, 0.0135, 0.0170, 0.0135, 0.0165),
@@ -157,6 +155,59 @@ _DETAIL = {
 }
 
 
+# Anatomical distances in a single eye/chin frame. Columns are height above the
+# iris centre, sagittal depth, half-width at 2 units setback, and ridge softness.
+MIDFACE = {
+    "ruler": 78.3, "peak": -28.15, "setback": 2.,
+    "sections": (
+        (-41., 26.9, 5.8, 5.9), (-37., 30.2, 4.2, 4.7), (-34., 33.5, 2.87, 3.7),
+        (-31., 35.63, 1.98, 2.05), (-29.4, 36.49, 1.56, 1.35),
+        (-28.76, 36.78, 1.37, 1.17), (-28.15, 36.90, 1.29, 1.10),
+        (-27.55, 36.73, 1.35, 1.15), (-26.95, 36.15, 1.48, 1.25),
+        (-24., 30.92, 2.08, 1.86), (-20., 25.51, 3.02, 2.72), (-16., 21.57, 3.88, 3.52),
+        (-11., 18.85, 4.81, 4.05), (-7.5, 17.94, 4.96, 4.35), (-4.85, 17.76, 4.7, 4.85),
+        (0., 18.19, 4.64, 5.1), (6., 19.99, 5.2, 6.2), (13., 23.23, 6.7, 7.6),
+        (21., 26.45, 8.7, 10.8), (29., 28.05, 11.1, 14.2), (39., 28.65, 14., 17.5),
+        (49., 28.03, 15.4, 19.5), (60., 25.82, 16., 20.8), (72., 21., 17., 22.),
+    ),
+}
+
+
+def compose_profile(layers):
+    """A broad scaffold seats oral and ocular surfaces before final proportion fitting."""
+    head, shell = layers["head"], layers["head_v8_watertight"]
+    lower = shell["chin_lip_mm"]
+    last, lip = lower[-1]
+    # Only the lower bed is authored per face. No private nose or radix curve.
+    eye = layers["face_v8"]["eye_z"]*1000.
+    span = eye - lower[0][0] + head["jaw_extension"]*1000.
+    peak = eye + span * MIDFACE["peak"] / MIDFACE["ruler"]
+    if peak <= last or span <= 0.:
+        raise ValueError("Nasal seat overlaps the upper lip")
+    scaffold = ((peak, lip + 4.1), (eye - .12*span, 65.6), (eye, 65.3))
+    shell["meridian_mm"] = (*lower, *scaffold)
+    # The first three stations protect the pole. All upper plates stay shared.
+    def shifted(key, depths):
+        stations = list(head[key])
+        if depths:
+            part = slice(3, 3 + len(depths))
+            stations[part] = [(z, -d/1000.) for (z, _), d in zip(stations[part], depths, strict=True)]
+        return stations
+
+    head["front"] = shifted("front", head.get("cheek_plane_mm"))
+    stations = shifted("profile", head.get("chin_lip_depths_mm"))
+    start = next(i for i, (z, _) in enumerate(stations) if z*1000. > peak)
+    high = next(i for i, (z, _) in enumerate(stations) if z*1000. > eye)
+    stations[start:high] = [(z/1000., -d/1000.) for z, d in scaffold]
+    head["profile"] = stations
+    draw, paint = layers["facedraw"], layers["face"]
+    nose = draw["style"]["nose"]
+    draw["nose_anchor"] = (0., peak - draw["placement"][1]*1000. - draw["feature_dy"])
+    wash = nose["base"][4]
+    sheen = nose["lights"][0][4] if nose.get("lights") else draw["skin"][0]
+    paint["nose_turn"] = (.43, .76, 2.22, nose.get("shadow_ink", wash), wash, sheen)
+
+
 def sections(rig):
     """将同一组局部剖面放到实际头骨轴上，返回米制高度及各曲线的原量纲。"""
     pivot = next(start[2] for name, _, start, _ in rig["BASE"] if name == "head")
@@ -166,23 +217,21 @@ def sections(rig):
 
 # 完整闭壳的细节量体。面中纵剖与下颌截面为毫米，其余位移和遮罩为米。
 HEAD_V8_WATERTIGHT = {
-    "meridian_mm": [
+    "chin_lip_mm": [
         (1499.2,53.0), (1500.,56.2), (1501.8,58.30), (1504.5,60.24),
         (1508.,61.62), (1512.,64.10), (1516.,66.65), (1519.8,68.40),
         (1521.7,69.12), (1523.25,70.0), (1525.25,71.44), (1526.7,71.96),
         (1528.0,71.91), (1529.45,72.68), (1530.8,72.96), (1533.2,72.72),
-        (1535.5,73.25), (1538.3,74.91), (1541.05,76.53), (1543.8,77.54),
-        (1545.1,77.29), (1547.4,75.57), (1549.6,73.74), (1552.3,71.13),
-        (1555.5,68.78), (1559.3,67.01), (1563.0,65.89), (1568.,64.85),
     ],
     "jaw_mm": (
         [-53., -49., -42., -32., -20., -8., 4., 16., 28., 40.],
         [1499.2, 1499.49, 1500.46, 1502.02, 1504.10, 1506.64, 1510.44, 1515.71, 1522.08, 1528.24],
     ),
     "profile_fade": (1567., 1561.),
-    "bridge": (1533., 1546.),
+    "bridge": (1534.5, 1547.),
+    "saddle_mm": (5.9, 5.65),
     "chin": (1519., 1501.),
-    "alar": (1531., 1544.),
+    "alar": (1535.5, 1545.5),
     "philtrum": ((1517., 1528.), (1555., 1544.)),
     "nasal_wall": ((1513., 1523.), (1566., 1547.)),
     "underside": (1512., 1501.),
@@ -201,7 +250,7 @@ HEAD_V8_WATERTIGHT = {
     # 面部起伏：(力度, 横向位置, 高度, 横向半径, 纵向半径)。唇线高度相对口腔基准。
     "relief": (
         (.00057, 0., 1.546, .0065, .010),
-        (-.00161, 0., 1.548, .0038, .0031),
+        (-.00054, 0., 1.546, .0056, .0043),
         (-.00034, .033, 1.540, .019, .014),
         (.0012, .029, 1.516, .014, .012),
     ),
@@ -335,6 +384,7 @@ ORALMOTION_V8 = {
 }
 
 OPTICS = {
+    "midface": MIDFACE,
     "head_v8_watertight": HEAD_V8_WATERTIGHT, "skin_v8": SKIN_V8,
     "eyemotion_v8": EYEMOTION_V8, "oralmotion_v8": ORALMOTION_V8,
 }

@@ -39,6 +39,7 @@ def prepare(spec, recipe_layers, controls):
     layers = _layers(base, recipe_layers)
     expression_menu.bind_poses(layers)
     layers["head"] = _layers(portrait_rest.sections(layers["rig"]), layers["head"])
+    portrait_rest.compose_profile(layers)
     layers["head"]["terminal_fraction"] = .50
     if simple:
         # 不让礼服的跟随件、袖口束紧和鞋筒压痕进入净体。

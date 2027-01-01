@@ -33,7 +33,9 @@ def _band(ctx: Ctx, fabric: headsilk.Silk) -> None:
     # Its front edge is lower than the back; the facing turns under the hair.
     crown = cos(a)**2
     bulk = 5.4 + 1.55*crown + .78*sin(2.*a)**2*crown
-    depth = -(4.65 + 2.68*crown)*q
+    # Extend the facing towards the back comb, leaving the front hairline
+    # fixed. The added breadth carries the rearward lean of the standing lace.
+    depth = -(4.65 + 2.68*crown)*q + (1.4 + 1.25*crown)*(1. - q)
     roll = .52*exp(-((q - .77)/.14)**2) - .58*q*q - 1.91*q*crown
     roll -= .46*exp(-((q - .47)/.18)**2) + .58*crown
     grid = anchor + normal*(roll - bulk*.5)[..., None]
@@ -48,29 +50,39 @@ def _frill(ctx: Ctx, fabric: headsilk.Silk) -> None:
 
     # One continuous cut, tight at the ears. The broad central fans alternate
     # with short returns; angles over a right angle really turn underneath.
-    cuts = np.array([6.3, 9.8, 7.2, 10.8, 6.7, 12.7, 9.3, 12.2, 7.4, 14.2,
-                     8.9, 12.7, 7.2, 11.8, 8.1, 11.4, 6.3, 9.8, 6.3])
+    cuts = np.array([6.2, 8.6, 7.4, 11.7, 8.1, 13.1, 10.8, 8.7, 14.6,
+                     8.9, 12.8, 9.1, 11.6, 7.7, 10.3, 8.8, 6.1])
     grain = np.r_[0., np.cumsum(cuts)]
     edges = 3.075*(grain/grain[-1] - .5)
-    turns = np.array([81., 99., 92., 102., 94., 87., 103., 92., 98., 104.,
-                      89., 102., 96., 90., 105., 94., 99., 88., 80.])
-    bias = np.array([.04, -.08, .13, -.13, .055, .14, -.071, .042, -.084, .081,
-                     -.05, .075, -.13, .088, -.043, -.087, .105, -.075, .015])
-    paper = Gathers(edges, 24, turns, root=26., power=.62, shear=bias, endpoint=True)
-    lift = paper.smooth(np.array([.69, 1.01, .82, 1.06, .85, 1.13, .96, 1.16, .88, 1.12,
-                                  .89, 1.10, .86, 1.13, .87, 1.08, .82, .99, .68]))
+    turns = np.array([77., 94., 85., 101., 95., 100., 90., 98., 103.,
+                      89., 99., 94., 101., 84., 96., 93., 78.])
+    bias = np.array([.03, -.11, .09, -.15, .08, .12, -.14, -.06, .12,
+                     -.13, .06, -.09, .12, -.07, .12, -.08, .02])
+    paper = Gathers(edges, 24, turns, root=23., power=.68, shear=bias, endpoint=True)
+    lift = paper.smooth(np.array([.68, .98, .86, 1.08, .87, 1.12, 1.02, .90, 1.13,
+                                  .92, 1.10, .96, 1.14, .86, 1.03, .92, .67]))
+    # Open the returns in depth as well as height. Two neighbouring fans
+    # should not always face the same way, even where they share a crest.
+    lean = paper.smooth(np.array([.0, .6, -.2, 1.2, -.4, 1., -.8, .5, 1.6,
+                                  .2, -.9, .6, 1.3, -.1, .7, .3, .0]))
     release = np.r_[0., .045, np.linspace(.12, .88, 13), .925, .961, .985, 1.]
 
     def section(t: float, a: F64, ridge: F64) -> tuple[F64, F64]:
         # At the seam the cloth is pressed nearly flat. A travelling secondary
         # flute softens before the hem; it never breaks the upper silhouette.
         top = cos(a)**2
-        drop = (.73 + .27*ridge)*(14.2 + 9.6*top)*lift
-        h = t*drop - 1.73 + .24*exp(-((t - .95)/.047)**2)
-        swell = (.95 + .09*sin(8.*a + .2))*(5.6 + 2.47*top)
-        bloom = (2.*ridge - 1.)*(.10 + .90*t**.85)*swell
-        flute = sin(4*pi*paper.grain + a - .89*t)*sin(pi*t)*(1. - t)
-        depth = .32 + 3.15*t - bloom + 1.48*flute + .87*sin(4.2*a)*t
+        drop = (.78 + .22*ridge)*(15.9 + 9.9*top)*lift
+        h = t*drop - 1.42 + .15*exp(-((t - .93)/.08)**2)
+        h += 1.07*exp(-top/.058)*(1. - t)**3
+        # The lip starts to turn back before the high edge. The narrow foot
+        # still fits between both edges of the bias strip at the ear knot.
+        swell = (1. + .09*sin(7.*a + .2))*(8.2 + 3.64*top)*lift**.55
+        bloom = (2.*ridge - 1.)*(.058 + .942*t**.93)*swell
+        flute = sin(4*pi*paper.grain + 1.3*a - 1.04*t)*sin(pi*t)*(1. - t)
+        # At each end the ear knot gathers the last fan back to the seat.
+        pinch = 1. - .32*exp(-top/.042)
+        drift = (5.2 + 3.7*top + 2.1*lean)*t + 1.65*sin(pi*t)
+        depth = .32 + pinch*(drift + 1.92*flute - bloom - 1.7*ridge*t**5)
         return h, depth
 
     def place(a: F64, h: F64, depth: F64) -> F64:
@@ -89,17 +101,18 @@ def _frill(ctx: Ctx, fabric: headsilk.Silk) -> None:
 
     def tuck(grain: F64) -> F64:
         centre = np.floor(grain + .5)
-        reach = .84 + .12*sin(2.63*centre + .72)
-        drift = .041*sin(3.5*centre + .36)*sin(pi*t)
+        reach = .82 + .14*sin(2.63*centre + .72)
+        drift = .068*sin(3.5*centre + .36)*sin(pi*t)
         distance = grain - centre - drift
-        width = .019 + (.191 + .028*cos(1.57*centre))*(1. - t)**1.38
+        width = .014 + (.212 + .04*cos(1.57*centre))*(1. - t)**1.26
         shadow = exp(-(abs(distance)/width)**2.6) * np.clip((reach - t)*4.9, 0., 1.)
         # A shallower crease on the flank dies away before the high turn.
-        flank = .26 + .036*sin(2.1*phase) - .12*t
-        glint = exp(-((distance - flank)/.074)**2 - ((t - .24)/.28)**2)
-        return .96*shadow + .38*glint + .09*(1. - t)**3
+        flank = .32 + .042*sin(2.1*phase) - .26*t
+        dart = exp(-((distance - flank)/.086)**2 - ((t - .26)/.30)**2)
+        return .92*shadow + .52*dart + .11*(1. - t)**3
 
-    headsilk.sew(ctx, "tide_cap_frill", fabric, grid, .74, reverse=True,
+    hem = .72 + .16*exp(-((t - .96)/.052)**2)
+    headsilk.sew(ctx, "tide_cap_frill", fabric, grid, hem, reverse=True,
                  line=.61, pressed=tuck(phase), under=tuck(phase + .5))
 
 

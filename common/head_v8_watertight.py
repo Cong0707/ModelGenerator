@@ -23,19 +23,22 @@ def _silhouette(q, rows, cols):
     # Millimetres, z and forward depth: round chin, labiomental hollow, lower
     # lip, stomion, upper lip, philtrum, underside of the nose, tip and radix.
     keys = np.array(_form["meridian_mm"])
-    height = z[:,0]
-    meridian = PchipInterpolator(*keys.T)(height.clip(*keys[[0,-1],0]))
-    correction = (-meridian - y[:, 0]) * ss(*_form["profile_fade"], height)
-    # Preserve convexity across the narrow bridge and soften into the lip bed.
-    width = 13.8 - 8.1*ss(*_form["bridge"], z) + 8.2*ss(*_form["chin"], z)
+    height = z[:,0].copy()
+    # Only the orbits and lip seat are needed here; the normalized ridge follows fitting.
+    profile = PchipInterpolator(*keys.T)
+    meridian = profile(z.clip(*keys[[0,-1],0]))
+    correction = (-meridian - y[:, :1]) * ss(*_form["profile_fade"], z)
+    # Spread the sagittal correction over the dorsum without moving the sockets.
+    width = 13.8 - 7.15*ss(*_form["bridge"], z) + 8.2*ss(*_form["chin"], z)
     gain = np.exp(-(ax/width)**2) * ss(18.,11.,ax) * ss(-23.,-42.,y)
-    y += gain*correction[:,None]
+    y += gain*correction
     # The philtrum blends to the cheeks on a broad pad, not a pinched tube.
-    # At bridge height a second, finer roll carries only the tip of the nose.
+    # Roll the tip over a wider saddle. Fade this change out before the lip bed.
     alar = ss(*_form["alar"], z)
-    saddle = 5.9 - 1.65*alar
-    base = .035*ax**2 + (1.0 + 5.75*alar)*(1.-np.exp(-(ax/saddle)**2))
-    model = -meridian[:,None] + base
+    foot, tip = _form["saddle_mm"]
+    saddle = foot + (tip - foot)*alar
+    base = .035*ax**2 + (1.0 + 4.95*alar)*(1.-np.exp(-(ax/saddle)**2))
+    model = -meridian + base
     influence = _band("philtrum", z)*ss(17.,7.,ax)*ss(-35.,-48.,y)
     y += influence*(model-y)
     # Evener tangents along the nasal wall and around the lip corners.

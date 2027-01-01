@@ -12,17 +12,18 @@ def _sections():
         (-19, 1584,   -19, 1564,    -19, 1549,    -4.1,  6.7,   .0,  .0),
         (-13, 1593,   -13, 1563,    -13, 1541,    -5.5, 10.1,   .0,  .0),
         ( -6, 1596,    -6, 1562,     -5, 1538,    -6.8, 12.3,   .5,  .6),
-        (  0, 1595,     0, 1559,      2, 1536,    -7.1, 13.0,  1.9, 2.2),
-        (  7, 1592,     7, 1556,     11, 1534,    -6.4, 13.2,  2.4, 3.3),
-        ( 13, 1588,    14, 1553,     19, 1532,    -4.5, 11.6,  2.1, 3.0),
-        ( 20, 1582,    22, 1551,     28, 1530,    -2.5,  8.3,  2.7, 4.7),
-        ( 28, 1574,    31, 1549,     37, 1529,     -.9,  6.2,  1.8, 2.4),
-        ( 36, 1565,    39, 1547,     44, 1530,      .1,  4.7,  2.1, 3.8),
-        ( 43, 1558,    47, 1544,     52, 1531,      .5,  3.7,  1.2, 2.8),
-        ( 51, 1551,    54, 1542,     60, 1533,      .4,  2.9,  1.0, 2.4),
-        ( 61, 1544,    63, 1540,     68, 1535,     -.1,  1.9,   .0,  .0),
-        ( 69, 1540.2,  69.7, 1538.4, 70.2, 1536,   -.8,  1.2,   .0,  .0),
-        ( 71.3, 1539,  71.4, 1538,   71.5, 1537,  -1.0,   .6,   .0,  .0),
+        (  0, 1595,     0, 1559,      2, 1536,    -7.1, 13.0,  1.7, 2.0),
+        (  7, 1592,     7, 1556,     12, 1532,    -6.4, 13.2,  1.6, 2.6),
+        # The narrow seat opens into five unequal flights. Let the pale tips
+        # hang low in the middle; the last one sweeps back up to the point.
+        ( 15, 1586,    17, 1550,     24, 1528,    -4.3, 11.4,  2.2, 3.5),
+        ( 25, 1576,    29, 1546,     38, 1525,    -1.6,  7.9,  1.3, 2.5),
+        ( 36, 1564,    42, 1542,     50, 1523,      .7,  5.8,  1.7, 3.0),
+        ( 49, 1552,    55, 1537,     64, 1524,     1.6,  4.1,  1.0, 1.9),
+        ( 62, 1542,    67, 1533,     75, 1526,     1.4,  2.8,   .5, 1.1),
+        ( 75, 1535,    77, 1531,     81, 1528,      .5,  1.8,   .0,  .0),
+        ( 82, 1531.6,  82.6, 1530.1, 83, 1528.8,    .1,  1.1,   .0,  .0),
+        ( 84, 1530.6,  84.1, 1529.9, 84.2, 1529.2,  .0,   .5,   .0,  .0),
     )
 
 
@@ -62,10 +63,10 @@ def _rib(rows, i, t, profile):
     # Asymmetric lobes. The undercut on a short feather is steeper than on
     # the next long one; the notch and the ridge run up into the same skin.
     arch = 4*t*(1 - t)
-    sweep = arch * (1 + (.84 if i in (4, 6, 8, 10) else .46)*(t - .5))
+    sweep = arch * (1 + (.83 if feather >= 3. else .42)*(t - .5))
     seam -= barb * sweep
     hem -= feather * sweep
-    span = (a + 23.) / 95.
+    span = (a - _ROOT[0]) / (_TIP[0] - _ROOT[0])
     seat = max(0., min(1., (20 - a) / 22))
     seat = seat * seat * (3 - 2 * seat)
     for v, h in profile:
@@ -78,19 +79,24 @@ def _rib(rows, i, t, profile):
             s = b + (c - b) * w
             z = seam + (hem - seam) * w
             # Radiating cool wedges in the pale fan, tapering out before the rim.
-            fold = min(1., feather / 2.7) * (sweep - .72)
-            dye = .61 + .39 * (w + fold * w * (1 - w) * .96)
+            fold = min(1., feather / 2.5) * (sweep - .72)
+            dye = .61 + .39 * (w + fold * w * (1 - w) * 1.1)
         # The buried ear pocket has a full, soft section. Outside the bow the
         # section flattens towards the fan, then turns forwards at its lower lip.
         along = (top - z) / (top - hem)
         cushion = (4 * along * (1 - along)) ** .5
         thick = depth * (h + seat * (cushion - h))
-        flute = min(1., feather / 2.7) * (arch - .6)
-        thick += flute * min(v, 1.) ** 3 * h * 1.22
-        curl = (1 - seat) * (1 - span) * (2.2 - 7.4 * along + 8.6 * along * along)
+        flute = min(1., feather / 2.5) * (sweep - .6)
+        thick += flute * min(v, 1.) ** 3 * h * 1.56
+        curl = (1 - seat) * (1 - span) * (2.2 - 9.2 * along + 12.6 * along * along)
         q = centre + curl + seat * (1.1 - 1.9 * along)
-        ink = .88 + .12 * (1 - h) if v < 1. else .67 + .25 * arch
+        ink = .88 + .12 * (1 - h) if v < 1. else .69 + .15 * sweep
         yield s, z, q, thick, span, dye, ink
+
+
+# Poles terminate the diagonal stations and the two UV charts together.
+_ROOT = (-23., 1566., -3.2)
+_TIP = (84.7, 1529.9, 0.)
 
 
 def _wing(side):
@@ -141,7 +147,7 @@ def _wing(side):
                 # Exchange the charts instead of mirroring the UV tangent frame.
                 loops.extend((u, 1 - w if side > 0 else w) for _, u, w in corners)
 
-    previous = pole(-23., 1566., -3.2, 0.)
+    previous = pole(*_ROOT, 0.)
     for i in range(len(rows) - 1):
         # The clefts need more turns than the pocket hidden under the temples.
         steps = (0., .11, .27, .46, .64, .8, .92) if rows[i][-1] else (0., .5)
@@ -151,7 +157,7 @@ def _wing(side):
             previous = rib
     tip = column(len(rows) - 2, 1.)
     bridge(previous, tip)
-    bridge(tip, pole(72., 1538., -1., 1.))
+    bridge(tip, pole(*_TIP, 1.))
     return points, faces, slots, loops, ink
 
 
@@ -179,25 +185,25 @@ def _pigment(toon, bl, mat, pale):
     if pale:
         # A thin violet occlusion line is cut into the join, not around each barb.
         v = b.ramp(v, .61, 1., kind="LINEAR")
-        base = ((0., "555A7C"), (.026, "B0B6CE"), (.18, "D1D6EA"),
-                (.56, "E4EBFA"), (.85, "F8FAFF"), (1., "FFFEFF"))
-        shade = ((0., "3A4061"), (.026, "888CAB"), (.205, "ADB2CB"),
-                 (.615, "CFD5E8"), (1., "E7EEFB"))
+        base = ((0., "4E5274"), (.044, "AAADC8"), (.21, "C8CCE1"),
+                (.57, "DFE2F3"), (.87, "F0F1FB"), (1., "F7F6FF"))
+        shade = ((0., "383D62"), (.044, "868BAF"), (.225, "A6ABCA"),
+                 (.63, "C9CDE6"), (1., "E4E6F7"))
         b.link(toon.color_ramp(nt, v, base), g["Base"])
         b.link(toon.color_ramp(nt, v, shade), g["Shade"])
         return
 
-    base = ((0., "7D9FE5"), (.024, "667DC2"), (.055, "3A426A"),
-            (.25, "494F79"), (.50, "40476E"), (.60, "42496B"), (.61, "232947"))
-    shade = ((0., "576AA9"), (.032, "384168"), (.11, "292F50"),
-             (.45, "323856"), (.60, "303656"), (.61, "1C203E"))
-    glint = _reflection(b, u, v, .425, .615, .074, .244, .056)
-    chip = _reflection(b, u, v, .411, .483, .186, .086, .023)
-    tip = _reflection(b, u, v, .756, .907, .071, .143, .041)
+    base = ((0., "7F9DE0"), (.034, "647BC2"), (.084, "404975"),
+            (.26, "49507D"), (.50, "414771"), (.59, "454977"), (.61, "242A4B"))
+    shade = ((0., "586CAD"), (.045, "404B79"), (.13, "31375D"),
+             (.45, "363B60"), (.59, "353A5C"), (.61, "1F2240"))
+    glint = _reflection(b, u, v, .39, .74, .039, .077, .047)
+    chip = _reflection(b, u, v, .424, .55, .116, .056, .018)
+    tip = _reflection(b, u, v, .72, .982, .03, .087, .045)
     flare = m("MAXIMUM", glint, chip)
-    cobalt = b.mix(flare, toon.color_ramp(nt, v, base), toon.lin("87B8EB"))
-    b.link(b.mix(tip, cobalt, toon.lin("B9E5FD")), g["Base"])
-    b.link(b.mix(m("MAXIMUM", flare, tip), toon.color_ramp(nt, v, shade), toon.lin("5977AD")), g["Shade"])
+    cobalt = b.mix(flare, toon.color_ramp(nt, v, base), toon.lin("6C8ACB"))
+    b.link(b.mix(tip, cobalt, toon.lin("809ADA")), g["Base"])
+    b.link(b.mix(m("MAXIMUM", flare, tip), toon.color_ramp(nt, v, shade), toon.lin("536BAD")), g["Shade"])
 
 
 def build(ctx):

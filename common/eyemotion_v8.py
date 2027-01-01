@@ -20,6 +20,18 @@ if NATIVE:
     _SHUT = ("Blink", "SmileBlink")
 
 
+    def glint_visibility(offered, side):
+        """The lid covers the high reflection before the lower pin; winks are unilateral."""
+        values = {"Main": [], "Accent": []}
+        for entry in offered:
+            state = entry.state
+            shut = state.shut(side)
+            for name, start in (("Main", .08), ("Accent", .24)):
+                u = min(1., max(0., (shut-start) / (.999-start)))
+                values[name].append(state.highlight * (1. - u*u*(3.-2.*u)))
+        return values
+
+
     def _weights(state, side):
         # Positive X is anatomical left. A wink must not pull the other side.
         b = state.shut(side)
@@ -89,7 +101,10 @@ if NATIVE:
             # Fold all four layers into a narrow, non-degenerate interval behind
             # the welded head. No opaque/transparent swap, no residual side glint.
             z = _seam(t, pose) + .00042*(row - .5)
-            y = skin(x, z) + .00133 - .14*gap
+            # Nest the closed sheets in disjoint pockets. Compression alone
+            # inverts the overlay when its upper edge sweeps across the bowl.
+            pocket = {"eye": 1.94, "iris": 1.68, "eye_shadow": 1.42, "cornea": 1.16}
+            y = skin(x, z) + .001*pocket[kind] - .00004*np.tanh(gap/.002)
             return np.column_stack((x, y, z))
         cx = side*(face.EYE_X - face.IRIS_INSET)
         if pose in _LOOK:
@@ -100,7 +115,7 @@ if NATIVE:
             shift = _MOTION["gaze_shift"] * (1 if pose == "LookLeft" else -1)
             x = x + shift*(1. - (np.abs(dx)/radius)**2.65)
             bottom, top = _bounds((side*x - face.LID_X) / face.EYE_HALF)
-            z = bottom + v*(top - bottom)
+            z = (bottom+top)*.5 + (v-.5)*np.maximum(top-bottom, .00014)
         else:
             lower, upper = _travel(t, pose)
             # Ease in from both margins to keep pupils round in half-lidded poses.
@@ -112,8 +127,9 @@ if NATIVE:
                 a = .15*np.clip((.57 - face.iris_r2(x, z))/.35, 0., 1.)
                 x, z = x + a*(cx - x), z + a*(face.EYE_Z - z)
         if kind in ("eye", "eye_shadow"):
-            # Keep adjacent rows distinct even at the tapered tips.
-            z = z + np.maximum(.000100 - (hi - lo), 0.)*(row - .5)
+            # End columns resolve the entire control grid, also during gaze.
+            end = (hi-lo) < .00014
+            z = np.where(end, (hi+lo)*.5 + .00014*(row-.5), z)
         # Keep the measured layer separation on the curved, recessed skin carrier.
         return np.column_stack((x, skin(x, z) - gap, z))
 
@@ -183,15 +199,15 @@ if NATIVE:
 
 
     def _seat(xyz, skin, gap, strokes, offered):
-        # Blending two Z moves is linear; fitting a ribbon over the curved
-        # upper ridge is not. Only these two small ribbons need Y correctives.
+        # Linear combinations of gaze and eyelid travel miss the curved seat.
+        # Correct depth only, without re-cutting the opening or touching UVs.
         for i, expression in enumerate(offered):
             active = [(w[i], d) for w, d in strokes if w[i]]
             if not active or (len(active) == 1 and active[0][0] == 1.):
                 continue
             mix = xyz + sum(a*d for a, d in active)
             delta = skin(mix[:, 0], mix[:, 2]) - gap - mix[:, 1]
-            if np.max(np.abs(delta)) < .00008:
+            if np.max(np.abs(delta)) < .00004:
                 continue
             corrected = xyz.copy()
             corrected[:, 1] += delta
@@ -219,8 +235,7 @@ if NATIVE:
                     else:
                         continue
                     morph(obj, f"Eye{pose}.{label}", target, values, menu, path, first)
-                    if kind in ("eyeline", "crease"):
-                        strokes.append((values, target - xyz))
+                    strokes.append((values, target - xyz))
                 if strokes:
                     for name, target, values in _seat(xyz, skin, gap, strokes, offered):
                         morph(obj, f"EyeSeat {name}.{label}", target, values, menu, path, first)

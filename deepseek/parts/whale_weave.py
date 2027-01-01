@@ -28,38 +28,41 @@ def _pattern():
 
     # Head and back flatten into a concave tail stock. The ventral line is
     # independently spaced; the last two columns rise almost vertically.
-    yield fill([(0., 18.1), (.1, 32.), (9., 40.), (20., 40.),
-                (36., 40.), (40., 16.7), (52., 16.7), (57.3, 16.7), (59.3, 20.1), (59.4, 24.)],
-               [(0., 17.65), (.5, 6.4), (12., .45), (26.3, .45),
-                (40., .45), (51.5, 4.), (57.6, 12.), (60.6, 16.), (62., 20.2), (62.3, 24.)], 85, 32)
+    yield fill([(0., 17.7), (.16, 31.4), (9.3, 41.2), (21.1, 41.2),
+                (37., 41.2), (41., 21.4), (52.2, 21.4), (56.7, 21.4), (59., 24.2), (59.2, 30.)],
+               [(0., 17.25), (.7, 6.25), (12.2, .36), (26.3, .36),
+                (40., .36), (52.1, 5.6), (58., 14.7), (61., 19.7), (62.3, 24.1), (62.6, 30.)], 85, 32)
     for side in (-1., 1.):
         def leaf(points):
-            return [(60.85 + side*x, z + (.6 if side < 0 else -.4)*x/11.) for x, z in points]
-        yield fill(leaf([(.035, 22.1), (.035, 36.2), (6.1, 34.1), (10.7, 38.7)]),
-                   leaf([(.25, 22.1), (10., 23.4), (11.9, 31.), (10.86, 38.6)]), 24, 11, level=.19)
+            return [(60.9 + side*x, z + side*1.9*x/9.) for x, z in points]
+        yield fill(leaf([(.05, 28.2), (.04, 39.9), (6.4, 39.4), (9.4, 42.7)]),
+                   leaf([(.35, 28.2), (8.1, 29.8), (10.6, 35.7), (9.56, 42.6)]), 24, 11, level=.19)
     # A separate return of white silk inside the blue bound hem.
-    yield fill([(2., 16.45), (11., 20.), (21., 15.6), (30., 10.3),
-                (36., 6.9), (40., 5.4), (45.4, 4.85)],
-               [(2., 16.1), (4.1, 6.), (16.3, 1.8), (28., 1.8),
-                (34., 1.8), (40., 2.7), (45.3, 4.58)], 55, 14, 1, .34)
-    for x, z, end, low in ((3.55, 14.4, 34., 7.), (6.9, 9.8, 37., 4.1)):
-        yield fill([(x, z), (x+10., z+3.35), (end-9., low-.45), (end, low)],
-                   [(x, z-.24), (x+10., z+1.8), (end-9., low-1.4), (end, low-.18)], 39, 4, 2, .68)
-    yield fill([(32., 15.5), (36.3, 14.7), (41., 5.5), (50., 3.2)],
-               [(32., 15.1), (32., 11.4), (41.6, 1.), (50., 2.92)], 24, 7, 2, .76)
-    for x, z, r in ((14.1, 22., 1.78), (24.3, 18.7, 1.03)):
+    yield fill([(1.8, 13.6), (12.1, 15.6), (21.7, 13.3), (30.3, 9.7),
+                (36.6, 7.4), (40.7, 6.6), (45.1, 6.18)],
+               [(1.8, 13.2), (5.4, 5.6), (16.7, 1.9), (28., 1.9),
+                (34.2, 1.9), (40.1, 3.19), (45., 5.91)], 55, 14, 1, .34)
+    # Tapered running stitches just inside the pearl return.
+    for x, z, end, low in ((4.4, 11.9, 32.2, 7.2), (8.1, 8.2, 28.3, 4.4)):
+        yield fill([(x, z), (x+8., z+1.75), (end-7.5, low+.10), (end, low)],
+                   [(x, z-.19), (x+8., z+.82), (end-7.5, low-.81), (end, low-.16)], 35, 4, 0, .68)
+    yield fill([(34., 14.1), (38.6, 13.6), (44.4, 8.6), (52., 8.7)],
+               [(34., 13.7), (34., 9.), (43.8, 6.), (52., 8.44)], 24, 7, 2, .76)
+    for x, z, r in ((13.4, 21.1, 1.70), (25.3, 18.1, 1.02)):
         a = np.linspace(.07, np.pi-.07, 15)
         xx, zz = np.broadcast_arrays(x - r*np.cos(a[:, None]),
                                      z + r*np.sin(a[:, None])*np.linspace(-1., 1., 7))
         yield np.stack((xx, zz), -1), 1, .36
-    # Long central plume and two shorter, outward-bending sprays.
-    yield fill([(24.05, 41.6), (26.2, 52.), (17.9, 53.4), (22.1, 57.75)],
-               [(24.4, 41.6), (25.95, 46.), (31.7, 60.), (22.35, 57.92)], 29, 9)
+    # A bent needle of water between two pairs of feathered, unequal jets.
+    yield fill([(25.4, 44.), (26.1, 48.4), (21.8, 53.4), (24.1, 54.6)],
+               [(25.8, 44.), (26.9, 48.6), (29.1, 54.9), (24.4, 54.75)], 23, 7)
     for side in (-1., 1.):
         def spray(points):
-            return [(24.5 + side*x, z + side*.55) for x, z in points]
-        yield fill(spray([(1.42, 42.7), (3.2, 51.), (10.4, 54.3), (12., 49.7)]),
-                   spray([(1.74, 42.65), (5.4, 51.), (10.6, 45.), (12., 49.27)]), 23, 8)
+            return [(25.6 + side*x, z + side*.092*x) for x, z in points]
+        yield fill(spray([(1.9, 46.2), (3.8, 56.6), (9.6, 62.1), (12.4, 56.3)]),
+                   spray([(2.23, 46.1), (5.5, 54.4), (10.9, 51.6), (12.51, 55.99)]), 23, 8)
+        yield fill(spray([(5.3, 45.7), (7.8, 51.9), (13.4, 52.1), (14.4, 48.2)]),
+                   spray([(5.67, 45.55), (8.7, 48.35), (13., 46.), (14.42, 47.8)]), 17, 6)
 
 
 def _inlay(patch, inverse, weights):
@@ -84,10 +87,11 @@ def _inlay(patch, inverse, weights):
         grid = xz.reshape(-1, 2)
         vertices.append(grid[cut.source])
         u, v = np.meshgrid(np.linspace(0., 1., nc), np.linspace(0., 1., nr), indexing="ij")
-        # Pad the centre, roll the border down and alternate the silk direction.
+        # Bias the rows slightly towards the tip. Satin picks change direction
+        # between adjoining colours; soften them at both bound edges.
         warp = np.sin(np.pi*u)*np.sin(np.pi*v)
-        pick = np.sin(2*np.pi*(.4*np.arange(nr) + 2*u + island*.17))
-        h = .31 + .085*warp + .013*pick*warp
+        pick = np.sin(2*np.pi*(.4*np.arange(nr) + (-1)**island*(1.6*u+.6*u*u)))
+        h = .305 + (.093+.019*pick)*warp
         # No common Z slab: leave clearance between fill, cover and last picks.
         tier = 0 if not level else 1 if level < .5 else 2
         base = (.094, .452, .75)[tier]
@@ -100,7 +104,7 @@ def _inlay(patch, inverse, weights):
         loops.append((.02 + .96*chart + [island % 4, island // 4])/4.)
         count += 2*n
     x, z = np.concatenate(vertices).T*.001
-    u, v = inverse(.041 + x, .742 + z)
+    u, v = inverse(.042 + x, .735 + z)
     p, normal, support, share = patch.at(u, v)
     p += normal*(.001*np.concatenate(height))[:, None]
     skin = []

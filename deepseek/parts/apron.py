@@ -32,8 +32,8 @@ class _Lay:
         self.skirt = skirt
         angles = np.linspace(-1.35, 1.35, 271)
         grain = np.linspace(0., .90, 167)
-        self.x = np.linspace(-.189, .189, 253)
-        self.z = np.linspace(.605, 1.085, 241)
+        self.x = np.linspace(-.225, .225, 301)
+        self.z = np.linspace(.573, 1.085, 257)
         a, v = np.meshgrid(angles, grain, indexing="ij")
         p = skirt.point(a, v)
         seat = _ease(1.075, 1.033, p[..., 2])
@@ -50,12 +50,15 @@ class _Lay:
                 self.table[j, :, k] = np.interp(self.x, x, values)
         raw = self.table[..., 0]
         laid = raw.copy()
-        for axis, step in ((1, 4), (0, 2), (1, 3), (0, 1), (1, 2), (1, 1)):
+        # Stretch across the openings and narrow skirt tucks. Let the cloth
+        # bridge their hollows more freely than it can sink into their crests.
+        for axis, step in ((1, 10), (0, 5), (1, 7), (0, 3), (1, 4), (0, 2), (1, 2), (1, 1)):
             f = np.arange(laid.shape[axis])
             ends = (np.take(laid, np.maximum(f-step, 0), axis=axis)
                     + np.take(laid, np.minimum(f+step, f[-1]), axis=axis))
             laid = .5*laid + .25*ends
-        self.table[..., 0] = raw + .0019*np.tanh((laid-raw)/.0019)
+        slack = np.where(laid < raw, .008, .002)
+        self.table[..., 0] = raw + slack*np.tanh((laid-raw)/slack)
         # Slip the sheeting under the actual belt. At a window the skirt alone
         # sits too far back to carry the waist seam or clear its brocade facing.
         belt, angle, _, _ = _sash()
@@ -63,7 +66,7 @@ class _Lay:
         tracks = np.array([[np.interp(self.x, row[:, 0], row[:, k]) for k in (1, 2)]
                            for row in front.transpose(1, 0, 2)[::-1]])
         lip = np.stack([np.interp(self.z, z, y) for y, z in tracks.transpose(2, 1, 0)], 1)
-        seat = lip + .0025 + .0030*_ease(.036, .067, abs(self.x))
+        seat = lip + .0025 + .00385*_ease(.036, .067, abs(self.x))
         # As the belt ends, allow the underlying full-width gores to take
         # over before the flounce swings round the hip.
         hold = np.minimum(0., seat-self.table[..., 0])
@@ -85,20 +88,21 @@ class _Lay:
 
 
 def _cut(u, t):
-    """Two tangent side arcs meet the rounded foot instead of a rectangular hem."""
-    q = np.minimum(t/.75, 1.)
-    x = .073*(1-q)**3 + .114*3*q*(1-q)**2 + .146*q*q*(3.-2.*q)
-    z = 1.082*(1-q)**3 + .993*3*q*(1-q)**2 + .900*3*q*q*(1-q) + .802*q**3
-    sweep = .63*np.maximum(0., (t-.75)/.25)
-    x += .146*(cos(sweep)-1.)
-    z -= .117*sin(sweep)
+    """Bowed selvedges blend into a broad oval hem, without changing the waist pins."""
+    half, radius = .151, .138
+    q = np.minimum(t/.73, 1.)
+    x = .073*(1-q)**3 + .121*3*q*(1-q)**2 + half*q*q*(3.-2.*q)
+    z = 1.082*(1-q)**3 + 1.000*3*q*(1-q)**2 + .914*3*q*q*(1-q) + .816*q**3
+    sweep = .63*np.maximum(0., (t-.73)/.27)
+    x += half*(cos(sweep)-1.)
+    z -= radius*sin(sweep)
     arc = pi/2.-.63
     # Spread the last diamonds radially. A plain ruled patch has two tangent
     # directions at each tip of this arc and would pinch its lining shut.
-    du, dt = .128*(1.-abs(u)), .326*(1.-t)
+    du, dt = .134*(1.-abs(u)), .344*(1.-t)
     fan = du*dt/(du+dt+1e-8)*exp(-((du+dt)/.034)**2)
-    return (x*u + .146*t*t*(sin(arc*u)-u*sin(arc)) - .80*u*fan,
-            z - .117*t*t*(cos(arc*u)-cos(arc)) + .74*fan)
+    return (x*u + half*t*t*(sin(arc*u)-u*sin(arc)) - .80*u*fan,
+            z - radius*t*t*(cos(arc*u)-cos(arc)) + .74*fan)
 
 
 def _inverse(x, z):
@@ -116,40 +120,54 @@ def _inverse(x, z):
 
 
 def _press(x, z):
-    """Paired rolls and pinches on a fan of hanging arcs; use the same valleys for dye."""
+    """Drape between the two waist pins. Depth and thread colour share each fold."""
     drop = 1.066-z
     exposed = _ease(.001, .016, drop)
-    narrow = .071 + .077*_ease(-.11, .285, drop)
-    run = x/narrow
     h, tone = np.zeros_like(x), np.zeros_like(x)
-    # Each lower tether reaches further sideways. The centre of the valley
-    # wanders a little from one release to the next, especially below the hip.
-    for height, width, bias, depth, root in (
-            (.020, .007, -.006, 1.8, .56), (.051, .010, .008, 2.4, .82),
-            (.108, .016, .004, 3.5, .86), (.177, .020, -.010, 4.0, .90),
-            (.263, .025, -.014, 4.3, 1.04), (.344, .020, .001, 3.1, 1.14)):
-        arm = np.hypot(run-bias/narrow, .115) - .115
-        f = arm/root
-        centre = height*(1. - .69*f - .32*f*f) + bias*run
-        fade = _ease(1., .55, f) * _ease(.99, .78, abs(run))
-        q = (drop-centre)/(width*(1.1-.48*np.minimum(f, 1.)))
-        shade = exp(-((q-.23)/.68)**2)
-        h += depth*fade*(.68*exp(-((q+.88)/.95)**2) - .69*shade)
-        tone += fade*(.63*shade + .15*exp(-((q-.71)/1.42)**2))
-    # Long flutes splay from the waist pins; small pulled darts run out early.
-    for side in (-1., 1.):
-        for start, reach, lean, fullness in ((.047, .154, .076, 1.7), (.062, .32, .054, 3.1),
-                                              (.069, .21, .077, 2.6), (.032, .052, .023, 1.6)):
-            t = drop/reach
-            ridge = start + lean*(1.-(1.-t)**2) + side*.004*sin(5.*t)
-            d = (side*x-ridge)/(.0042+.011*np.clip(t, 0., 1.))
-            a = _ease(1., .28, t)
-            shadow = a*exp(-(d/.79)**2)
-            h += fullness*(a*.74*exp(-((d-1.23)/1.05)**2)-shadow)
-            tone += .72*shadow
-    quiet = exp(-((x-.074)/.052)**4-((z-.766)/.046)**4)
-    return (.0034*exposed*np.tanh(h/3.4)*(1.-.59*quiet),
-            np.clip(tone*exposed*(1.-.72*quiet), 0., 1.))
+    # Each span has two distinct run-outs. A broad, sloping lip ends at a
+    # narrower crease, rather than repeating a dark line across the bib.
+    # Drop, low point X, half span, rise, bias, breadth, roundness, relief (mm).
+    for low, centre, span, rise, tilt, breadth, bend, depth in (
+            (.024,  .006, .069, .023,  .005, .007, .68, 1.4),
+            (.061, -.003, .086, .063, -.009, .013, .31, 2.1),
+            (.125,  .004, .090, .098,  .021, .017, .53, 2.6),
+            (.269, -.018, .131, .188, -.028, .044, .26, 4.6)):
+        run = (x-centre)/span
+        arm = np.hypot(run, .12)-.12
+        arc = low - rise*(bend*arm**2 + (1.-bend)*arm) + tilt*run
+        fade = _ease(1., .32, abs(run))
+        width = breadth*(1.-.58*np.minimum(abs(run), 1.))
+        q = (drop-arc)/width
+        lip = exp(-((q+1.10)/1.32)**2)
+        pinch = exp(-((q-.14)/.72)**2)
+        h += depth*fade*(.71*lip - .57*pinch)
+        tone += fade*(.51*pinch + .23*exp(-((q+.55)/1.21)**2))
+        # A satin fold holds a thin violet return only on its slack side.
+        tone += .16*fade*_ease(-.05, .21, q)*_ease(1.05, .63, q)
+    # Long folds grow out of the binding; the lower bias swings across the
+    # apron, releasing at the opposite hip. Guide points are in metres.
+    # Start drop, length, three lateral controls, final breadth, relief (mm).
+    for start, length, pin, bow, tip, spread, depth in (
+            (.000, .111, -.060, -.053, -.019, .012, 2.5),
+            (.000, .264, -.068, -.100, -.080, .022, 3.6),
+            (.045, .305, -.108, -.134, -.010, .026, 3.4),
+            (.000, .088,  .052,  .045,  .009, .009, 1.9),
+            (.000, .210,  .068,  .071, -.014, .018, 3.2),
+            (.000, .329,  .074,  .120,  .074, .023, 3.6),
+            (.167, .222,  .118,  .090, -.044, .029, 3.9)):
+        t = np.clip((drop-start)/length, 0., 1.)
+        path = pin*(1.-t)**2 + 2.*bow*t*(1.-t) + tip*t*t
+        d = np.sign(pin)*(x-path)/(.0045+spread*t)
+        strength = _ease(1., .31, t)
+        if start:
+            strength *= _ease(start, start+.24*length, drop)
+        crease = strength*exp(-((d+.16)/.78)**2)
+        h += depth*(.69*strength*exp(-((d-1.12)/1.32)**2)-.81*crease)
+        tone += .56*crease + .13*strength*exp(-((d+.52)/1.43)**2)
+    # Embroidery stiffens a small area but does not flatten its surroundings.
+    quiet = exp(-((x-.076)/.050)**4-((z-.759)/.043)**4)
+    return (.0045*exposed*np.tanh(h/4.5)*(1.-.60*quiet),
+            np.clip(tone*exposed*(1.-.64*quiet), 0., 1.))
 
 
 def _edge(lay):
@@ -170,27 +188,28 @@ def _edge(lay):
 
 
 def _flounce(lay, along):
-    # Broad central scallops, short alternating returns and a reduced pitch
-    # on the way up to each end of the sash. The grain really doubles back.
-    span = np.array([31, 34, 30, 39, 47, 43, 48, 41, 52, 49, 55, 58,
-                     52, 50, 51, 42, 48, 42, 46, 38, 31, 35, 29], float)
+    # Longer fans under the weight of the bib, narrower wing folds by the
+    # waistband. Use unequal runs and change the lean on either side of centre.
+    span = np.array([34, 45, 40, 58, 49, 61, 51, 59, 47, 69,
+                     53, 58, 49, 62, 54, 57, 39, 43, 34], float)
     edges = 2*pi*np.r_[0., span.cumsum()]/span.sum()
-    turns = np.array([89, 96, 102, 95, 103, 97, 104, 97, 101, 97, 105, 96,
-                      103, 98, 101, 95, 103, 95, 104, 98, 101, 96, 88], float)
+    turns = np.array([81, 95, 91, 103, 95, 104, 97, 102, 93, 101,
+                      96, 104, 97, 101, 94, 104, 97, 90, 82], float)
     n = np.arange(len(span))
-    turns -= 14.*_ease(6., 10., abs(n-11.))
-    pattern = Gathers(edges, 24, turns, root=23., power=.76, endpoint=True,
-                      shear=.048*sin(2.56*n+.3))
-    rows = np.r_[0., .04, .09, np.linspace(.16, .86, 10), .917, .966, 1.]
-    reach = pattern.smooth(1. + .058*cos(2.63*n+.48))
+    pattern = Gathers(edges, 28, turns, root=22., power=.85, endpoint=True,
+                      shear=.056*sin(2.63*n+.3) + .037*np.tanh((9.-n)/2.))
+    rows = np.r_[0., .04, .09, np.linspace(.16, .86, 12), .914, .956, .982, 1.]
+    reach = pattern.smooth(1. + .067*cos(2.52*n+1.06))
+    fullness = pattern.smooth(1. + .13*sin(2.17*n-.41))
 
     def section(t, a, y):
-        _, _, _, nz = along(a)
-        width = (.0335+.018*nz**2)*reach
-        end = _ease(0., .33, np.minimum(a, 2*pi-a))
-        wave = (.82+.18*y)*(.21+.79*end)
+        _, z, _, nz = along(a)
+        # Pin the first fold under the sash, then flare over the skirt.
+        end = _ease(0., .36, np.minimum(a, 2*pi-a))
+        width = (.0475 + .0165*nz**2)*reach*(.50+.50*_ease(1.048, .886, z))
+        wave = (1.-(.18+.12*t)*(1.-y))*(.19+.81*end)
         sweep = -.0033 + t*width*wave
-        sweep += .00029*end*exp(-((t-.947)/.054)**2)
+        sweep += .00044*end*exp(-((t-.956)/.046)**2)
         return sweep, y
 
     def place(a, inset, y):
@@ -204,20 +223,28 @@ def _flounce(lay, along):
     fold = grain-np.round(grain)
     # Leave a small lip under the welt. At the free edge a turned-up shoulder
     # curls in behind the neighbouring eye rather than cutting through it.
-    slip = .0016*sin(4*pi*grain + 1.35*t)*sin(pi*t)*(1.-t)
+    slip = .0022*sin(4*pi*grain + 1.35*t)*sin(pi*t)*(1.-t)
     release = _ease(1.071, 1.031, z)
     free = _ease(0., .0065, pleats.height.T)
-    height = -.00261 - .00042*release + release*free*(.0021*t + (.0014+.0158*t)*ridge + slip)
+    # Let the crests roll towards the skirt again at the outer selvage.
+    curl = .0031*_ease(.81, 1., t)*(.24+.76*ridge)
+    crest = (.0014+.021*t)*fullness[:, None]*ridge
+    # At the hip, the inclined skirt consumes part of the setback in depth.
+    # Keep a full seam allowance behind the bib until the fold clears it.
+    setback = .00261 + release*(.00042 + .00115*(1.-free))
+    height = -setback + release*free*(.0034*t + crest + slip - curl)
     height += _press(x, z)[0]*(1.-free)
     p, a, v = lay.place(x, z, height)
     # The bias can bend freely between adjacent pins rather than reproducing
     # each of the foundation pleats. Preserve the first rail seated in the seam.
-    for _ in range(3):
+    for _ in range(2):
         p[1:-1, 1:] = (p[:-2, 1:]+2.*p[1:-1, 1:]+p[2:, 1:])*.25
         p[:, 2:-1] = (p[:, 1:-2]+3.*p[:, 2:-1]+p[:, 3:])*.2
-    dart = exp(-(abs(fold+.031*sin(2.1*grain+1.8*t))/(.061+.144*(1.-t)**2))**2.4)
-    shadow = .73*dart*(1.-.58*t) + .23*(1.-ridge) + .16*exp(-((t-.92)/.047)**2)
-    return p, a, v, shadow
+    dart = exp(-(abs(fold+.047*sin(2.1*grain+1.8*t))/(.062+.153*(1.-t)**2))**2.4)
+    underside = exp(-((t-.34-.21*ridge)/.195)**2)
+    shadow = .69*dart*(1.-.44*t) + (.24+.22*underside)*(1.-ridge)
+    shadow += .13*exp(-((t-.91)/.049)**2)
+    return p, a, v, np.clip(shadow, 0., 1.)
 
 
 def _binding(lay, along, length):
@@ -287,7 +314,16 @@ def _turn(lay, draft, thickness, *, ring=False):
         # parallel. Take the limit of both adjoining interior planes instead.
         ns[[0, -1], -1] = unit(ns[[1, -2], -1] + ns[[0, -1], -2])
     elif not ring:
-        ns[1:-1] = unit(ns[:-2] + 2.*ns[1:-1] + ns[2:])
+        # The gathering stitches are closer than a ply is thick at the waist.
+        # Spread the lining normal across both the grain and the tapered depth
+        # so the reverse never pinches shut on a returning fold.
+        for _ in range(2):
+            for axis in (0, 1):
+                strip = np.swapaxes(ns, 0, axis)
+                ends = .65*strip[[0, -1]] + .35*strip[[1, -2]]
+                strip[1:-1] = .25*(strip[:-2] + 2.*strip[1:-1] + strip[2:])
+                strip[[0, -1]] = ends
+        ns = unit(ns)
     steps = 3
     net = Turnover(rim=0., feather=0., steps=steps, allowance=0.).close(
         p, p, ns, u, v, thickness, 1., ring=ring, ends=True)
@@ -318,8 +354,8 @@ if NATIVE:
     from common import bl, toon
 
     def _fabric(name, light, shade, *, pressed=None, silk=0., yarn=False):
-        tones = toon.Tones(half=(.16, .46), deep=(.28, (.78, .74, .92)), contact=.21, hug=.14)
-        m = toon.toon("apr_"+name, light, shade, cast=.78, threshold=.067, rim=.51,
+        tones = toon.Tones(half=(.17, .49), deep=(.25, (.82, .77, .92)), contact=.18, hug=.14)
+        m = toon.toon("apr_"+name, light, shade, cast=.72, threshold=.067, rim=.47,
                       tones=tones, rim_depth=.006)
         if m.get("apr_finish"):
             return m
@@ -327,12 +363,12 @@ if NATIVE:
             nt = bl.tree(m)
             b = toon.Builder(nt)
             pressure = b.n("ShaderNodeAttribute", attribute_name="apr_pressure").outputs["Fac"]
-            amount = b.ramp(pressure, .036, .835, 0., .74)
+            amount = b.ramp(pressure, .055, .82, 0., .70 if name == "batiste" else .74)
             for key, base, deep in (("Base", light, pressed[0]), ("Shade", shade, pressed[1])):
                 b.link(b.mix(amount, toon.lin(base), toon.lin(deep)), nt.nodes["TOON"].inputs[key])
-        toon.finish(m, toon.Matter(thread=.28 if yarn else .088, pitch=.00055 if yarn else .00039,
-                                   grain=.019, grain_size=.0008, form=.19, soft=.034, pen=.029,
-                                   occ=.21, fuzz=.041, trans=.046))
+        toon.finish(m, toon.Matter(thread=.34 if yarn else .075, pitch=.00051 if yarn else .00039,
+                                   grain=.016, grain_size=.0008, form=.17, soft=.043, pen=.026,
+                                   occ=.17, fuzz=.045, trans=.042))
         if silk:
             toon.silk(m, wide="#839CCA" if yarn else None, peak="#E6EEFF", broad=.08*silk,
                       narrow=.12*silk, shade=.33, thread=.23, wave=.028, band=.056*silk)
@@ -344,13 +380,13 @@ def build(ctx, skirt):
     """Fit to the installed skirt ribs. No extra chains or separate host-side assets."""
     if not NATIVE:
         return
-    pearl = _fabric("batiste", "#FFF9FB", "#D8D0E3", pressed=("#D2C7E0", "#B6ABC8"), silk=.48)
+    pearl = _fabric("batiste", "#FFF9FA", "#DDD4E5", pressed=("#D8CCDF", "#BCADC9"), silk=.38)
     lining = _fabric("lining", "#EDE6F4", "#C6BAD6", pressed=("#D1C7E1", "#B2A2C6"))
-    bias = _fabric("purl", "#FFF9FC", "#D6CCDF", pressed=("#C4B7D1", "#A59CBB"), silk=.92)
+    bias = _fabric("purl", "#FFF9FC", "#D6CCDF", pressed=("#C4B7D1", "#A59CBB"), silk=.82)
     selvedge = _fabric("cord", "#EEE4F1", "#C8BDD6")
-    thread = (_fabric("marine", "#465989", "#303960", silk=1., yarn=True),
-              _fabric("foam", "#FFFCFF", "#DFDCEB", yarn=True),
-              _fabric("tide", "#354677", "#29335E", silk=.76, yarn=True))
+    thread = (_fabric("marine", "#454D81", "#31365E", silk=.84, yarn=True),
+              _fabric("foam", "#FFFCFF", "#E6E4F1", yarn=True),
+              _fabric("tide", "#343D72", "#282D59", silk=.62, yarn=True))
     for name, (p, faces, weights, uv, slots, press), width in _pieces(skirt):
         outer = bias if name in ("facing", "sash") else pearl
         dyes = thread if name == "whale" else (outer, lining, selvedge)

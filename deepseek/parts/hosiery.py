@@ -14,13 +14,13 @@ from .footwear import Cut
 # smaller toes; the inside waist lifts earlier than the outer bearing edge.
 # lateral centre, radius, front y/z, underside or heel y/z, transverse bias
 _STATIONS = (
-    (47.7,  3.6, -123.6, 33.8, -123.4,  30.0,  .0),
-    (47.7, 13.3, -121.7, 39.0, -121.5,  24.7,  .3),
-    (48.3, 24.9, -117.2, 42.3, -116.5,  19.3, 1.8),
-    (49.6, 32.0, -108.6, 44.0, -107.6,  16.7, 3.2),
-    (50.4, 36.4,  -93.5, 47.7,  -91.3,  15.6, 2.6),
-    (51.1, 37.8,  -75.8, 53.7,  -71.5,  15.5, 1.4),
-    (51.5, 36.9,  -61.6, 58.1,  -49.0,  18.8,  .7),
+    (47.7,  3.6, -123.6, 32.7, -123.4,  29.1,  .0),
+    (47.7, 12.8, -121.7, 37.4, -121.5,  24.0,  .3),
+    (48.3, 23.8, -117.2, 40.5, -116.5,  19.3, 1.8),
+    (49.6, 30.5, -108.6, 42.2, -107.6,  16.7, 3.2),
+    (50.4, 34.7,  -93.5, 46.1,  -91.3,  15.6, 2.6),
+    (51.1, 36.4,  -75.8, 52.8,  -71.5,  15.5, 1.4),
+    (51.5, 35.9,  -61.6, 58.1,  -49.0,  18.8,  .7),
     (52.8, 32.0,  -52.1, 64.6,  -30.9,  30.6,  .0),
     (52.4, 29.0,  -46.1, 74.7,   -7.2,  48.2,  .0),
     (50.7, 28.9,  -40.4, 86.4,   18.4,  57.2,  .0),
@@ -45,12 +45,15 @@ def pocket(s, a):
     x = axis + breadth*u*(1. + .11*flat*v*v) + 2.4*mid*np.maximum(-u, 0.)**3
     y = front + t*(back-front) + bias*u
     z = high + t*(low-high) + 3.6*mid*t*(1.-u) - 1.2*flat*u
-    # Two small diagonal tension folds at the front bend, one hollow beside the Achilles.
-    flex = s - .32*u
-    ridge = (.83*np.exp(-((flex-12.62)/.19)**2) - .62*np.exp(-((flex-12.94)/.18)**2)
-             + .45*np.exp(-((flex-13.41)/.23)**2)) * np.maximum(v, 0.)**3
+    # 踝内外两处受力点错峰；隆起后再回到同一条胫骨轴，不挪动脚或鞋跟。
+    ankle = (s - 13.85 + .31*u) / .65
+    x += 1.78*u**5*np.exp(-ankle**2)
+    # 脚背偏斜的短褶收进跟腱两侧，不绕整圈做成袜箍。
+    flex = s - .43*u + .23*u*u
+    ridge = (1.15*np.exp(-((flex-12.62)/.24)**2) - .58*np.exp(-((flex-12.99)/.20)**2)
+             + .65*np.exp(-((flex-13.44)/.29)**2)) * np.maximum(v, 0.)**2
     tendon = ease(11.8, 13.4, s) * ease(15.8, 14., s) * np.maximum(-v, 0.)**4
-    return np.stack((x - 5.*tendon*u, y - ridge, z), axis=-1)
+    return np.stack((x - 5.6*tendon*u, y - ridge, z), axis=-1)
 
 
 def outside(s, a, allowance):
@@ -66,7 +69,9 @@ def stocking(last):
 
     n = 112
     a = np.arange(n) * (2.*np.pi/n)
-    instep = pocket(np.linspace(0., 15., 76)[:, None], a)
+    # 密针绕过斜向受力褶，再用三行缓慢接回公模小腿。
+    rows = np.r_[np.linspace(0., 11., 56), np.linspace(11.1, 15.5, 45)]
+    instep = pocket(rows[:, None], a)
     # Project the original calf stations through the *same* lift as the naked leg.
     # Ease the extra ray-cast allowance out above the footfit core, below the cuff.
     heights = np.r_[np.arange(136., 378., 5.), 382., 385., 387., 388., 389., 390.,
@@ -79,7 +84,9 @@ def stocking(last):
     course = np.cos(28.*a - .008*(z-390.))
     loft = (2.4 + 2.45*ease(298., 230., z) - 1.05*ease(209., 162., z)
             + .72*ease(388., 390., z) + .32*course*rib + .33*np.exp(-((z-391.)/1.15)**2))
-    calf[..., 0] += loft * np.sin(a)
+    # 小腿渐放处的侧向张力：边缘舒展，跟腱仍收窄。
+    ease_out = 1.25*ease(178., 241., z)*ease(322., 257., z)
+    calf[..., 0] += (loft + ease_out*np.sin(a)**2) * np.sin(a)
     calf[..., 1] -= loft * np.cos(a)
     outer = np.concatenate((instep, calf))
     normal = gnorm(outer, cu=True)

@@ -523,6 +523,9 @@ if NATIVE:
         if hasattr(layer, "visible_raycast"):
             layer.visible_raycast = False
         point_field(layer.data, "fringe_alpha", alpha)
+        anchors = layer.data.attributes.new(name="forehead_anchor", type="INT", domain="POINT")
+        anchors.data.foreach_set("value", selected.astype(np.int32))
+        layer["cast_offset"] = -offset.y
         return layer, dict(max_alpha=round(float(alpha.max()), 4), faces=len(faces),
                            feather_vertices=int(np.count_nonzero((alpha > .01) & (alpha < .30))),
                            skin_offset_mm=.105, rays_per_sample=len(rays))

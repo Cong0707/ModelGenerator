@@ -108,10 +108,10 @@ def _edge_columns():
 
 
 def _waist(x, h, d):
-    # A little extra clearance under the falling edge; pull the back of the
-    # centre right down over the sash instead of lifting the entire bow.
-    y = 89. + d + 17.*_step(-h, 4., 57.)*(1.-_step(abs(x), 68., 121.))
-    p = np.stack((x, y, 1075.+h), -1)*.001
+    # The clasp beds into the waistband; the lower lip clears the gathering
+    # but comes back in at the outer turn where the skirt recedes.
+    y = 90. + d + 21.*_step(-h, 4., 63.)*(1.-_step(abs(x), 69., 126.))
+    p = np.stack((x, y, 1080.+h), -1)*.001
     return _Cut(p, np.full_like(x, pi), np.zeros_like(x))
 
 
@@ -130,15 +130,16 @@ def _loop(ctx, skirt, name, cloth, place, wing, kind):
         # leaving the lining on the same warp. Keep an uncut blue centre.
         course = t*(48./pi)
         loop, limit = _centre(course), abs(_centre(q))
-        gilt = (loop < 17.) & (limit < .774) & ((limit > .35) | (loop > 13.))
-        border = np.minimum(.774-abs(q), (17.-course)*.12)
-        relief = np.minimum(border, np.maximum(abs(q)-.35, (course-13.)*.12))
-        rise = .18*_step(relief, -.063, .092)
-        inner = .153+.206*_step(course, 0., 11.)
+        gilt = (loop < 18.) & (limit < .774) & ((limit > .35) | (loop > 12.))
+        border = np.minimum(.774-abs(q), (18.-course)*.12)
+        relief = np.minimum(border, np.maximum(abs(q)-.35, (course-12.)*.12))
+        rise = .21*_step(relief, -.063, .092)
+        # Let the blue eye swell, then taper into the returning gilt point.
+        inner = .135+.285*sin(.93*pi*np.clip(course/13., 0., 1.))
         lane = np.minimum(abs(q)/.35, np.maximum(0., (.774-abs(q))/.424))
         q = q + np.sign(q)*(inner-.35)*lane
-        end = _step(course, 0., 13.)*_step(course, 24., 17.)
-        t += end*(.059-.205*q*q-.073*_step(abs(q), .08, .35)*_step(course, 17., 13.))
+        end = _step(course, 0., 12.)*_step(course, 24., 18.)
+        t += end*(.085-.21*q*q-.102*_step(abs(q), .08, .35)*_step(course, 18., 12.))
     r, front = sin(t), cos(t)
     opened = r*(1.52-.52*r)
     pinch = 4.*r*(1.-r)
@@ -148,32 +149,41 @@ def _loop(ctx, skirt, name, cloth, place, wing, kind):
     dart = (1.28*exp(-((q+.14)/.36)**2)-2.35*trough-.92*lower)*pinch
     dye = exp(-((r-.33)/.32)**2)*(.92*trough+.42*lower)*(.81+.19*front)
     if white:
-        w = 11.2 + (26.6+1.4*wing)*opened
-        x = 8.1 + r*(101.+wing + 15.*q*r-4.7*q**6+3.2*(1.-q*q))
-        h = w*q + 4.2*pinch - (21.5-1.45*wing)*r**2 - 3.6*r*(1.-front)
-        d = 2. + r*(20.1-5.3*q) + front*(4.7+21.*r-4.3*q*q*r+2.9*dart)
-        d += 4.8*pinch*(1.-front) - 3.*q**2*pinch
-        dye += .29*pinch*(.5+.5*cos(6.*q-3.14*r+.3*wing))
-        d += (.7+.4*front)*pinch*sin(6.4*q-2.3*r)
-        thick, line = 1.23, 1.39
+        # A high arched shoulder and a low, rounded underside. The valley
+        # travels out from the throat, not parallel to the finished edge.
+        w = 10.9 + (30.4+1.35*wing)*opened
+        x = 8.7 + r*(111.5+.8*wing + 13.7*q*r - 4.1*q**6 + 4.*(1.-q*q))
+        h = w*q + 6.8*pinch - (23.2-1.65*wing)*r**2 - 3.8*r*(1.-front)
+        d = 5.1 + r*(27.5-6.1*q) + front*(5.6+25.*r-4.8*q*q*r+3.1*dart)
+        d += 4.7*pinch*(1.-front) - 3.2*q*q*pinch
+        scoop = exp(-((q+.23-.21*r)/.36)**2)*pinch
+        d += (1.3+.81*front)*pinch*sin(5.6*q-2.3*r) + 3.8*scoop
+        dye += .25*pinch*(.5+.5*cos(5.8*q-2.65*r+.26*wing)) + .19*lower*pinch
+        thick, line = 1.33, 1.39
     elif little:
-        w = 3.1 + 14.5*opened
-        x = 2.2 + r*(31.8 - 2.5*q**6 + 2.*q*r-.65*(1.-q*q)**5)
-        h = w*q + .88*pinch + .49*wing*r - 1.4*r*(1.-front)
-        d = 7.1 + 4.1*r + front*(1.63+5.9*r + .69*dart-.68*r*q*q) + .83*q*r
+        w = 3.35 + 15.3*opened
+        x = 2.25 + r*(30.7 - 3.7*q**6 + 2.9*q*r - .95*(1.-q*q)**5)
+        h = w*q + 1.8*pinch + .59*wing*r - 1.6*r*(1.-front)
+        d = 7.75 + 4.6*r + front*(1.9+6.2*r + .85*dart-.82*r*q*q) + 1.12*q*r
         thick, line = .67, .84
     else:
-        w = 6.8 + 15.65*opened
-        x = 4.2 + r*(46.4+4.2*q*r-2.3*q**6-.88*(1.-q*q)**6)
-        h = w*q + 2.4*pinch - (1.9+.43*wing)*r**2 - 2.51*r*(1.-front)
-        d = 8.93 + 4.65*r + front*(2.7+8.65*r+1.28*dart-1.22*r*q*q) + 1.31*q*r
-        thick, line = .91, 1.03
+        w = 6.65 + 17.3*opened
+        x = 4.7 + r*(53.+5.1*q*r-3.6*q**6-.78*(1.-q*q)**5)
+        h = w*q + 2.75*pinch - (4.9+.63*wing)*r**2 - 2.96*r*(1.-front)
+        d = 11.25 + 6.15*r + front*(3.05+10.75*r+1.56*dart-1.55*r*q*q) + 1.3*q*r
+        d += 1.17*pinch*(1.-front) + 1.83*pinch*(1.-q*q)
+        dye += .29*pinch*(lower+.6*trough)
+        thick, line = .97, 1.03
     ridge = .13*exp(-((abs(q)-.955)/.066)**2) - .066*exp(-((abs(q)-.744)/.069)**2)
     if little:
         ridge += rise
     elif not white:
-        gilt = abs(abs(_centre(q))-.843) < .03
-        ridge += .121*exp(-((abs(q)-.843)/.033)**2)
+        # One fine braid follows the lower fold into the turn, leaving the
+        # upper arch navy. Open the pick spacing to arc the line off the hem.
+        gilt = abs(_centre(q)+.843) < .03
+        ridge += .13*exp(-((q+.843)/.033)**2)
+        lift = .20*pinch*_step(q, -1., -.843)*_step(q, -.24, -.843)
+        h += w*lift
     _sew(ctx, skirt, name, cloth, place(wing*x, h, d), thick, line,
          reverse=wing == (-1 if white else 1), relief=ridge, braid=gilt, pinch=dye)
 
@@ -181,9 +191,9 @@ def _loop(ctx, skirt, name, cloth, place, wing, kind):
 def _cinch(ctx, skirt, name, cloth, place, kind):
     # Full band, not a sphere: press two lips with a slightly diagonal draw.
     width, height, deep, rise, stock, line = {
-        "sash": (13.8, 17.5, 12.3, 2.8, 1.36, 1.02),
-        "neck": (9.4, 11.5, 7.5, 8.2, .95, .66),
-        "hem":  (5.15, 6.18, 5.62, 6.95, .67, .55),
+        "sash": (14.3, 17.2, 14.5, 6.2, 1.36, 1.02),
+        "neck": (9.7, 12.5, 8.6, 9.1, .95, .66),
+        "hem":  (5.38, 6.36, 5.94, 7.36, .67, .55),
     }[kind]
     t, q = np.meshgrid(np.linspace(0., 2*pi, 44, endpoint=False), np.linspace(-1., 1., 19), indexing="ij")
     c, s = cos(t), sin(t)
@@ -200,13 +210,13 @@ def _cinch(ctx, skirt, name, cloth, place, kind):
 def _collar(front):
     # Smooth the backing in pattern space, not the ribbon itself. A button or
     # fine ruffle under the tail must not emboss its full outline through it.
-    u, v = np.linspace(-.054, .054, 41), np.linspace(1.289, 1.402, 53)
+    u, v = np.linspace(-.063, .063, 49), np.linspace(1.289, 1.404, 55)
     x, z = np.meshgrid(u, v, indexing="ij")
     y = front(x, z)
     backing = _bridge(-y, 32)
 
     def point(x, h, d):
-        x, z = x*.001, 1.381+h*.001
+        x, z = x*.001, 1.383+h*.001
         depth = _lookup(backing, x, z, u, v)
         return _Cut(np.stack((x, -depth-d*.001, z), -1))
 
@@ -232,6 +242,23 @@ def _lookup(field, x, y, xs, ys):
             a*((1.-b)*field[i+1, j]+b*field[i+1, j+1]))
 
 
+def _register(skirt, pin, tangent, out, angle, down, xs, hs, passes):
+    """Invert each rib at constant heights, keeping the weights on the skirt.
+    Fair the depth only: silk bridges narrow pleats in the heavier brocade.
+    """
+    cloth = skirt.point(angle[:, None], down[None, :]) - pin
+    lengths = np.stack([np.interp(hs, row[::-1, 2], down[::-1]) for row in cloth])
+    at = skirt.point(angle[:, None], lengths) - pin
+    az, vs, ns = [], [], []
+    for row, v in zip(at.transpose(1, 0, 2), lengths.T, strict=True):
+        along = row @ tangent
+        order = along.argsort()
+        az.append(np.interp(xs, along[order], angle[order]))
+        vs.append(np.interp(xs, along[order], v[order]))
+        ns.append(np.interp(xs, along[order], (row @ out)[order]))
+    return np.asarray(az).T, np.asarray(vs).T, _bridge(np.asarray(ns).T, passes)
+
+
 def _opening(skirt, side):
     """Work in the tangent plane of the actual slit. The inset can be longer
     than the facing, so equal heights on the bow do NOT mean equal skirt v.
@@ -242,22 +269,14 @@ def _opening(skirt, side):
     out = np.array([sin(a0), -cos(a0), 0.])
     angle = np.linspace(a0-.23, a0+.23, 55)
     down = np.linspace(.62, .99, 57)
-    cloth = skirt.point(angle[:, None], down[None, :]) - pin
-    xs, hs = np.linspace(-.044, .044, 33), np.linspace(-.083, .028, 31)
-    # Re-register each rib against the same physical heights first.
-    lengths = np.stack([np.interp(hs, row[::-1, 2], down[::-1]) for row in cloth])
-    at = skirt.point(angle[:, None], lengths) - pin
-    az, vs, ns = [], [], []
-    for row, v in zip(at.transpose(1, 0, 2), lengths.T, strict=True):
-        along = row @ tangent
-        order = along.argsort()
-        az.append(np.interp(xs, along[order], angle[order]))
-        vs.append(np.interp(xs, along[order], v[order]))
-        ns.append(np.interp(xs, along[order], (row @ out)[order]))
-    backing = _bridge(np.asarray(ns).T, 24)
-    az, vs = np.asarray(az).T, np.asarray(vs).T
+    xs, hs = np.linspace(-.055, .055, 41), np.linspace(-.083, .028, 31)
+    az, vs, backing = _register(skirt, pin, tangent, out, angle, down, xs, hs, 24)
 
     def point(x, h, d):
+        # The outer corner rides up the slit. Rotate in the fitted plane
+        # before looking up depth AND weights, not after attaching the bow.
+        slant = .185*side
+        x, h = x*cos(slant)-h*sin(slant), x*sin(slant)+h*cos(slant)
         args = x*.001, h*.001, xs, hs
         a, v = _lookup(az, *args), _lookup(vs, *args)
         base = _lookup(backing, *args)
@@ -274,14 +293,13 @@ def _short(ctx, skirt, name, cloth, place, wing, little):
     rows = np.r_[np.linspace(0., .90, 31), .928, .943, .952, .961, .978, .991, 1.]
     t, q = np.meshgrid(rows, _edge_columns(), indexing="ij")
     if little:
-        # Lay both yarns and their chevron into contiguous face strips first.
-        # Then draw those strips into the fork, not a jagged material mask.
+        # Gather the gilt tongue into a narrow flame at the throat, wide
+        # at the cut end. Its edges stay on the same two picks throughout.
         course, width = _centre(t), abs(_centre(q))
-        gold = (width < .70) & (course < .90) & ((width > .525) | (course > .87))
-        blade = np.minimum(.70-abs(q), (.90-t)*6.)
-        relief = np.minimum(blade, np.maximum(abs(q)-.525, (t-.87)*6.))
-        gilt = .16*_step(relief, -.05, .09)
-        q += sin(pi*q)*(.117-.273*_step(t, .67, .89))
+        gold = (width < .525) & (course < .90)
+        blade = np.minimum(.525-abs(q), (.90-t)*6.)
+        gilt = .18*_step(blade, -.05, .09)
+        q -= sin(pi*q)*(.264-.174*_step(t, .32, .91))
         t -= .053*(1.-abs(q))*exp(-((t-.875)/.103)**2)
     release = 1.-exp(-6.*t)
     ripple = q-.26*t+.095*wing
@@ -289,16 +307,18 @@ def _short(ctx, skirt, name, cloth, place, wing, little):
     roll = .72*(1.-q*q)*sin(3.3*t+.25*wing) + .43*q*sin(4.8*t)
     roll += .62*release*cos(5.*ripple-2.*t)*exp(-3.3*t)-.81*hollow
     if little:
-        w = 2.35+7.85*t+1.7*t*(1.-t)
-        x = 3.14 + (14.9-.69*wing)*t + w*q + 1.66*sin(pi*t)
-        h = -1.4 - (57.+wing)*t + t**3*(6.7*(1.-abs(q))+2.25*q)
-        d = 2.38 + .64*roll + .62*t*t
+        w = 2.46+8.2*t+1.7*t*(1.-t)
+        x = 3.26 + (16.4-.69*wing)*t + w*q + 1.91*sin(pi*t)
+        h = -1.4 - (57.+wing)*t + t**3*(7.3*(1.-abs(q))+2.8*q)
+        d = 2.76 + .85*roll + 1.37*t*t
         stock, line = .70, .78
     else:
-        w = 2.87+11.3*t+.95*release
-        x = 4.47+(26.3+.61*wing)*t + w*q - 2.13*sin(1.33*pi*t)
-        h = -3.6-(79.3-.82*wing)*t + 6.2*q*t**2 - 1.1*(1.-q*q)*t**4
-        d = 3.52 + roll + 3.75*t**2 + .63*wing*q*t
+        # Clear the open triangle below the jewel, with the inner point
+        # resting just below the scallop and the outer one kicking up.
+        w = 3.21+12.48*t+.85*release
+        x = 5.24+(30.65+.62*wing)*t + w*q - 1.31*sin(pi*t)
+        h = -4.2-(78.3-.71*wing)*t + 7.7*q*t**2 - 1.23*(1.-q*q)*t**4
+        d = 3.46 + 1.46*roll + 4.4*t**2 + .70*wing*q*t
         stripe = np.maximum(abs(q)-.843, (t-.952)*3.34)
         gold = abs(_centre(stripe)) < .031
         gilt = .14*exp(-(stripe/.033)**2)
@@ -311,17 +331,17 @@ def _short(ctx, skirt, name, cloth, place, wing, little):
 
 
 def _iris(ctx, name, metal, p, normal, weft, warp):
-    """Three narrow, domed, leaf-shaped inlays over the actual short-tail net."""
-    t, b = np.meshgrid(np.linspace(0., 1., 10), np.linspace(-1., 1., 5), indexing="ij")
+    """A lanceolate centre with two recurved petals sewn to the actual silk."""
+    t, b = np.meshgrid(np.linspace(0., 1., 17), np.linspace(-1., 1., 7), indexing="ij")
     shapes, quads, charts = [], [], []
     for i, side in enumerate((-1, 0, 1)):
-        half = .023 + .125*sin(pi*t)**.88
         if side:
-            u = side*(.117+.436*t)
-            v = .89 - .065*sin(.81*pi*t) + b*(.004+.015*sin(pi*t))
+            u = side*(.075+.55*t)
+            v = .916 - .081*sin(.82*pi*t) - .011*t + b*(.005+.023*sin(pi*t)**.84)
+            v -= .009*exp(-((t-.71)/.12)**2)
         else:
-            u = half*b
-            v = .889 - .127*t
+            u = (.019 + .129*sin(pi*t)**1.42)*(1.-.18*t)*b
+            v = .915 - .162*t
         args = v, u, warp, weft
         xyz = np.stack([_lookup(axis, *args) for axis in p.transpose(2, 0, 1)], -1)
         n = panels.unit(np.stack([_lookup(axis, *args) for axis in normal.transpose(2, 0, 1)], -1))
@@ -344,40 +364,41 @@ def _iris(ctx, name, metal, p, normal, weft, warp):
 
 
 def _stream(ctx, skirt, name, pearl, side):
-    """Unfurl from a tight gathering under the knot into two long bias cuts.
-    Neither tail shares a vertex with its neighbour or bridges the tail root.
+    """Cut unequal streamers in physical rather than angular width. The seam
+    facing the fluke opens first, then the free edge fans out.
     """
     rows = np.r_[np.linspace(0., .95, 64), .965, .976, .982, .988, .995, 1.]
     t, q = np.meshgrid(rows, _edge_columns(), indexing="ij")
-    spread = 1.-exp(-7.4*t)
-    turn = .058*sin(1.6*pi*t+.4*side)*t
-    centre = .089 + .353*spread + .167*t + turn
-    half = .048 + .120*(1.-exp(-3.5*t)) + .039*t
-    angle = pi-side*(centre+half*q)
-    # Advance the inner point below the outer. Pick an actual height on each
-    # rib so a change in rear-panel length does not turn the slash inside out.
-    target = 1.068-(.36+.011*side)*t + (.047*q-.009*(1.-q*q))*t**2
-    aa = np.linspace(pi-.95, pi+.95, 79)
-    vv = np.linspace(0., .79, 57)
-    zs = skirt.point(aa[:, None], vv[None, :])[..., 2]
-    levels = np.linspace(.605, 1.088, 90)
-    chart = np.stack([np.interp(levels, s[::-1], vv[::-1]) for s in zs])
-    down = _lookup(chart, angle, target, aa, levels)
-    # Compress the two warp pleats at the throat. The broader low one rolls
-    # through the diagonal and ends on the opposite bank of each ribbon.
-    pinch = exp(-((q-.21+.33*t)/.26)**2 - ((t-.14)/.158)**2)
-    sweep = 2.85*cos(4.64*q-3.5*t+.32*side)*(1.-t) - 2.42*pinch
-    sweep += 3.65*(1.-q*q)*sin(4.*t+.29*side)+1.62*q*sin(5.4*t)
-    extra = 3.25 + 2.95*spread + sweep*spread + 6.*exp(-10.*t)
-    extra += 3.25*t**4*(1.+sin(3.85*q+1.32*side))
-    ridge = .5+.5*cos(5.6*q+2.45*t-.31*side)
-    sheen = exp(-((q+.51-.37*t-.14*side)/.21)**2)
-    pinch += (.24*ridge**2+.30*sheen)*_step(t,.036,.31)*(1.-.36*t)
-    extra += (2.1*ridge+1.1*sheen)*spread
-    p = skirt.point(angle, down, extra*.001)
-    # Only the hidden section of the top is drawn up inside the cinch.
-    gathered = np.stack((side*(9.+4.3*q+142.*t), 89.+172.*t+1.3*q, 1068.-361.*t), -1)*.001
-    p += (gathered-p)*_step(t, .115, 0.)[..., None]
+    # The shorter cut lies on the side where the tail swings out. Drop the
+    # inner point and turn back the corner along the diagonal bias.
+    slash = 54.*q - 10.*(1.-q*q) + 5.*sin(pi*q)
+    z = 1073. - (362.-39.*side)*t + slash*t*t
+    fall = (1073.-z)/380.
+    spread = 1.-exp(-5.8*fall)
+    inner = 6.3 + 36.*spread + 105.*fall - (23.-13.*side)*fall**2
+    width = 10. + 138.*t + 4.7*sin(pi*t) - 14.*_step(t, .76, .99)
+    x = inner + width*.5*(1.+q) + 5.2*t**4*sin(4.7*q+.63*side)
+
+    # Side seams, pleat depth and lengths on the bell are not mirrors.
+    turn = pi - side*np.linspace(0., 1.24, 113)
+    xs, hs = np.linspace(0., .277, 87), np.linspace(.590, 1.088, 113)
+    fields = _register(skirt, np.zeros(3), np.array([side, 0., 0.]), np.array([0., 1., 0.]),
+                       turn, np.linspace(0., .95, 81), xs, hs, 18)
+    angle, down, y = (_lookup(field, x*.001, z*.001, xs, hs) for field in fields)
+
+    # Two creases run out of the cinch. A much broader fold crosses under
+    # them and rolls over at the free end, changing which edge catches light.
+    pinch = exp(-((q-.20+.41*t)/.28)**2 - ((t-.16)/.19)**2)
+    ridge = exp(-((q+.54-.77*t-.08*side)/(.22+.17*t))**2)
+    hollow = exp(-((q-.57+.38*t)/.34)**2)
+    wave = 4.8*cos(4.7*q-3.6*t+.27*side)*(1.-t) - 3.2*pinch
+    wave += 6.5*ridge + 3.1*(1.-hollow) + 2.9*q*sin(5.4*t)
+    roll = (6.4+5.7*sin(4.6*q+1.07*side))*t**4
+    extra = 7.3 + spread*(wave + 2.3*t) + roll
+    pinch += (.29*hollow+.21*ridge+.12*(1.-q*q))*_step(t, .03, .32)*(1.-.41*t)
+    y = 1000.*y + extra
+    y += (90.5+12.*fall+1.15*q-y)*_step(fall, .158, .035)
+    p = np.stack((side*x, y, z), -1)*.001
     down *= _step(t, 0., .13)
     hem = .32*exp(-((t-.99)/.009)**2) - .18*exp(-((t-.981)/.0046)**2)
     hem += .21*exp(-((abs(q)-.952)/.065)**2) - .12*exp(-((abs(q)-.874)/.044)**2)
@@ -392,38 +413,46 @@ def _hardware(ctx, name, points, faces, uv, materials, slots, ink, *, polish=Fal
 
 
 def _brilliant(ctx, plane, colours):
-    """Opposed pavilion and crown with staggered star facets; no opaque decal."""
-    seg = 12
-    base = np.arange(seg)*2.*pi/seg
-    rings = [(1., .12, 0.), (.81, 2.29, .5), (.52, 3.37, 0.)]
+    """Oval cabochon: a curved crown over a shallow, closed pavilion."""
+    seg = 32
+    radii = np.array([9.12, 12.58])
+    rings = ((1., .10), (.974, 1.20), (.87, 2.45), (.73, 3.30),
+             (.57, 3.94), (.41, 4.35), (.24, 4.61), (.10, 4.72))
     xyz = [plane.pt(0., 0., -1.91)]
-    for r, height, skew in rings:
-        a = base + skew*2*pi/seg
-        xyz.extend(plane.pt(8.36*r*cos(a), 10.47*r*sin(a), height))
-    xyz.append(plane.pt(-.76, -.39, 3.94))
-    faces, slots = [], []
+    for i, (r, height) in enumerate(rings):
+        a = (np.arange(seg) + .5*(i%2))*2.*pi/seg
+        xyz.extend(plane.pt(radii[0]*r*cos(a), radii[1]*r*sin(a), height))
+    xyz.append(plane.pt(0., 0., 4.75))
+    faces = []
     for j in range(seg):
         a, b = j+1, 1+(j+1)%seg
         faces.append((0, b, a))
-        slots.append(0)
-        for level in (0, 1):
+        for level in range(len(rings)-1):
             hi, lo = a+seg, b+seg
-            # Raise contrasting reflection planes on the upper left and in
-            # the opposite lower pool. Each triangle is an actual facet.
-            if level:
+            if level%2:
                 faces.extend(((a, b, lo), (lo, hi, a)))
-                slots.extend(((2,1,0,1,4,2,1,2,3,3,2,1)[j], (1,1,1,2,3,1,2,3,3,2,1,1)[j]))
             else:
                 faces.extend(((a, b, hi), (hi, b, lo)))
-                slots.extend(((1,3,1,1,2,0,0,1,2,1,0,0)[j], (0,2,1,0,4,1,1,2,3,2,1,1)[j]))
             a, b = hi, lo
         faces.append((a, b, len(xyz)-1))
-        slots.append((1,1,1,1,1,2,2,3,3,2,2,1)[j])
     points, faces = np.asarray(xyz), np.asarray(faces)
-    xy = (points-plane.origin) @ np.stack((plane.ux, plane.vx)).T
-    uv = xy[faces]/(36., 22.) + (.74, .5)
-    uv[::6, :, 0] = 1.-uv[::6, :, 0]
-    _hardware(ctx, "sapphire", points, faces, uv.reshape(-1, 2), colours, np.asarray(slots), .26)
+    # Grade the facets in the stone’s own axes: a deep girdle, an aqua
+    # crescent along the lower bevel and a pair of small return facets.
+    axes = np.stack((plane.ux, plane.vx))
+    local = ((points-plane.origin) @ axes.T)/radii
+    u, v = local[faces].mean(axis=1).T
+    radius = np.hypot(u, v)
+    slots = np.ones(len(faces), int)
+    slots[v < -.19+.22*u] = 2
+    slots[(v < -.62+.09*u) & (radius < .89)] = 3
+    slots[(radius > .91) | ((v > .49) & (radius > .75))] = 0
+    slots[(u-.22)**2 + (v-.55)**2 < .18**2] = 4
+    slots[(u-.46)**2 + (v-.34)**2 < .085**2] = 3
+    back = slice(None, None, 2*len(rings))
+    slots[back] = 0
+    uv = local[faces]*(.235, .48) + (.75, .50)
+    uv[back, :, 0] = 1.-uv[back, :, 0]
+    _hardware(ctx, "sapphire", points, faces, uv.reshape(-1, 2), colours, slots, .26, polish=True)
 
 
 def _calyx(ctx, seat, gold):
@@ -433,11 +462,11 @@ def _calyx(ctx, seat, gold):
         a = pi*.5*i
         out = cos(a)*seat.ux + sin(a)*seat.vx
         cross = -sin(a)*seat.ux + cos(a)*seat.vx
-        base = seat.origin + out*(9.2 if not i%2 else 11.5) + seat.n*.61
+        base = seat.origin + out*(9.91 if not i%2 else 13.58) + seat.n*.54
         for stem in (-1, 0, 1):
             axis = out*cos(.89*stem) + cross*sin(.89*stem)
             width = cross*cos(.89*stem) - out*sin(.89*stem)
-            reach, breadth = (3.93, 1.41) if stem == 0 else (2.93, .87)
+            reach, breadth = (2.62, 1.24) if stem == 0 else (2.08, .84)
             start = base + cross*(1.685*stem) - out*(.27*abs(stem))
             idx = len(verts)
             verts.extend([start-.95*axis, start+reach*axis,
@@ -454,14 +483,14 @@ def _calyx(ctx, seat, gold):
 
 def _brooch(ctx, place, gold, colours):
     heights = np.array([-8., 0., 8.])
-    seat = place(0.*heights, heights, 0.*heights+16.4).xyz*1000.
+    seat = place(0.*heights, heights, 0.*heights+18.9).xyz*1000.
     tilt = np.clip((seat[2, 1]-seat[0, 1])/16., .12, .68)
     plane = ornament.Plane.rolled(seat[1], (0., -1., tilt))
-    profile = ((.95,-2.3,0), (1.,-1.8,0), (1.,.08,0), (.977,.57,0),
-               (.932,.89,0), (.88,.79,0), (.858,.45,0), (.825,.51,0),
-               (.79,.22,0), (.776,-.33,0), (.77,-1.58,0), (.818,-2.29,0))
-    outline = ornament.Lame(1.25, 1., 16, 160)
-    v, f, s, _ = ornament.bezel(plane, outline, profile, 10.18, 1.)
+    profile = ((.95,-2.3,0), (1.,-1.8,0), (1.,.08,0), (.983,.63,0),
+               (.952,.94,0), (.916,.76,0), (.896,.42,0), (.874,.61,0),
+               (.841,.32,0), (.828,-.33,0), (.818,-1.58,0), (.852,-2.29,0))
+    outline = ornament.Lame(1.38, 1., 20, 160)
+    v, f, s, _ = ornament.bezel(plane, outline, profile, 10.45, 1.)
     count = len(outline.theta)
     i, j = divmod(np.asarray(f), count)
     for axis, period in ((i, len(profile)), (j, count)):
@@ -482,15 +511,15 @@ def _fabrics():
             tree = bl.tree(m)
             brush = toon.Builder(tree)
             press = brush.n("ShaderNodeAttribute", attribute_name="bow_press").outputs["Fac"]
-            weight = brush.ramp(press, .043, .904, 0., .89)
+            weight = brush.ramp(press, .038, .843, 0., .92)
             for key, colour, valley in (("Base", light, shade[0]), ("Shade", dark, shade[1])):
                 brush.link(brush.mix(weight, toon.lin(colour), toon.lin(valley)), tree.nodes["TOON"].inputs[key])
             pale = tag == "pearl"
             toon.finish(m, toon.Matter(thread=.094, pitch=.000435, grain=.016, grain_size=.00074,
                                         form=.215, soft=.039, pen=.025, occ=.24, fuzz=.024, trans=.046))
-            toon.silk(m, wide=None if pale else "#8787AE", peak="#ECEBFF",
-                      broad=.067 if pale else .21, narrow=.091 if pale else .19, shade=.36,
-                      thread=.18, wave=.036, band=.062 if pale else .127, flat=.53)
+            toon.silk(m, wide=None if pale else "#797DA8", peak="#E8E8FF",
+                      broad=.086 if pale else .18, narrow=.071 if pale else .105, shade=.41,
+                      thread=.14, wave=.040, band=.072 if pale else .093, flat=.56)
             m["bow_silk"] = True
         return m
 
@@ -498,14 +527,14 @@ def _fabrics():
         (.57,"#FFE2C1"), (.64,"#F5CAA4"), (.83,"#C78A69"), (1.,"#FFDFBD")], wrap=(.00063, .055))
     gold = toon.gold("jewel_vermeil", [(0.,"#845044"), (.30,"#B47854"), (.43,"#FAD1A8"),
         (.54,"#FFFBE8"), (.62,"#E5B88E"), (.82,"#AD6448"), (1.,"#FFF2D7")])
-    blue = ([bolt("midnight", "#303154", "#191D3D", ("#181A38", "#10112A")),
-             bolt("lining", "#262749", "#171730"), bolt("corded", "#353353", "#1A1C38"), thread], "#100F28")
-    pearl = ([bolt("pearl", "#FFF9FB", "#D8D0E3", ("#C6BFD9", "#ACA1C3")),
-              bolt("taffeta", "#EDE7F2", "#C5BDD8"), bolt("welt", "#F6EEF7", "#CBBFD9")], "#3B3151")
+    blue = ([bolt("midnight", "#2A2C4B", "#1A1D39", ("#191A34", "#12132B")),
+             bolt("lining", "#222442", "#171831"), bolt("corded", "#313052", "#191B37"), thread], "#100F28")
+    pearl = ([bolt("pearl", "#FFF9FB", "#DCD2E3", ("#C7BBD1", "#AC9EBE")),
+              bolt("taffeta", "#F2EAF4", "#C6BAD5"), bolt("welt", "#F8F0F7", "#CBBFD9")], "#3B3151")
     clip = ([thread, gold, gold], "#352030")
-    colours = [toon.toon("jewel_"+tag, a, b, cast=.47, rim=.87, spec=.45, spec_size=.94, glow=.075)
-               for tag, a, b in (("abyss", "#243772", "#12214D"), ("sea", "#3E78C4", "#274782"),
-                                 ("wave", "#69B5EE", "#416FB4"), ("ice", "#A9E7FF", "#699DDB"),
+    colours = [toon.toon("jewel_"+tag, a, b, cast=.42, rim=.68, spec=.34, spec_size=.96, glow=.065)
+               for tag, a, b in (("abyss", "#345493", "#1C3265"), ("sea", "#487CC2", "#36548A"),
+                                 ("wave", "#62A9DE", "#466DAE"), ("ice", "#98DDF5", "#74ADD8"),
                                  ("flash", "#FFFDFF", "#D0EFFF"))]
     return blue, pearl, clip, gold, colours
 

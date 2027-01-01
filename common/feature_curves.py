@@ -26,15 +26,12 @@ def _brows(brush):
 def _nose(brush):
     """鼻底、转折面和高光允许给颜色或完整笔触。"""
     brush.setdefault("mirror", False)
-    brush.setdefault("facet", [(-.54, 2.82), (.82, 3.5), (.46, 2.13)])
+    brush.setdefault("facet", [(-.31, -.28), (.52, .51), (.33, -.42)])
     if isinstance(brush["base"], str):
-        brush["base"] = (.65, 6.4, 3.55, 2.18, brush["base"], .19, 1.45)
-    if "shadow_ink" in brush:
-        brush.setdefault("shadow", [(-.83, 4.8), (1.31, 4.95), (.22, 3.2)])
+        brush["base"] = (.0, .51, 3.74, 2.50, brush["base"], .127, 1.52)
     lights = brush.get("lights")
     if lights and isinstance(lights[0], str):
-        brush["lights"] = [(.18, 10.12, 3.55, 3.72, lights[0], .78, .89),
-                           (.18, 10.45, 2.32, 2.16, lights[1], 1.24, .25)]
+        brush["lights"] = [(-.08, .2, .85, .63, lights[0], .26, .44)]
 
 
 def _cheeks(brush):

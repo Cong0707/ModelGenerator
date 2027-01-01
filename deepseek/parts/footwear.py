@@ -6,16 +6,17 @@ def _materials():
     from common import toon
 
     def dye(name, day, night, *, lacquer=False, knit=False):
-        tones = toon.Tones(half=(.15, .53), deep=(.34, (.69, .71, .87)), contact=.25, hug=.13)
-        m = toon.toon(name, day, night, threshold=.075, cast=.78, rim=.54 if knit else .74,
-                      spec=.30 if lacquer else 0., spec_col="#B5BCE6", spec_size=.987,
+        tones = toon.Tones(half=(.16, .55), deep=(.31, (.73, .72, .88)), contact=.22, hug=.13)
+        # 漆面只在圆楦转折处保留窄亮点，鞋口、袜面与鞋底不要共用漆光。
+        m = toon.toon(name, day, night, threshold=.075, cast=.73, rim=.47 if knit else .62,
+                      spec=.21 if lacquer else 0., spec_col="#BDC7EF", spec_size=.993,
                       tones=tones, rim_depth=.008)
         if lacquer:
-            toon.finish(m, toon.Matter(occ=.27, form=.23, soft=.024, pen=.036))
-            toon.gloss(m, amount=.145, color="#DCE2FF", rough=.18, aniso=.075)
+            toon.finish(m, toon.Matter(occ=.21, form=.19, soft=.024, pen=.031))
+            toon.gloss(m, amount=.104, color="#DEE3FF", rough=.16, aniso=.11)
         if knit:
-            toon.finish(m, toon.Matter(thread=.13, pitch=.00046, grain=.024, grain_size=.00064,
-                                       fuzz=.055, occ=.22, form=.16, soft=.044, trans=.034))
+            toon.finish(m, toon.Matter(thread=.11, pitch=.00046, grain=.018, grain_size=.00064,
+                                       fuzz=.068, occ=.18, form=.15, soft=.044, trans=.042))
             if not m.get("silk"):
                 toon.silk(m, wide=None, peak="#FFFDFD", broad=.046, narrow=.041, shade=.28,
                           thread=.12, wave=.025, band=.04)
@@ -23,19 +24,19 @@ def _materials():
         return m
 
     return dict(
-        kid=dye("mj_violet_patent", "#303154", "#191D3D", lacquer=True),
-        roll=dye("mj_folded_edge", "#252846", "#1A1933", lacquer=True),
+        kid=dye("mj_violet_patent", "#3B3D66", "#272A4D", lacquer=True),
+        roll=dye("mj_folded_edge", "#282A4D", "#1F1E3B"),
         suede=dye("mj_lining", "#F2E2DA", "#BBA7A7"),
         seat=dye("mj_glove_suede", "#FFF1E7", "#D3BDBB"),
-        welt=dye("mj_inked_welt", "#181830", "#101126"),
-        sole=dye("mj_stacked_sole", "#35354D", "#202037"),
-        rubber=dye("mj_heel_lift", "#232238", "#141326"),
-        stitch=dye("mj_waxed_cord", "#DAC2AE", "#91747A"),
-        sock=dye("sock_pearl_knit", "#FFF9FB", "#D8D0E3", knit=True),
-        rib=dye("sock_purl_knit", "#F5F0F9", "#CBC2DD", knit=True),
-        gold=toon.gold("mj_champagne", stops=[(0., "#8F5D50"), (.24, "#B97758"),
-                       (.43, "#EDBE91"), (.49, "#FFF2D8"), (.53, "#C88762"),
-                       (.69, "#E5B88E"), (.84, "#FFF4E2"), (1., "#EDC49B")], rim=.62),
+        welt=dye("mj_inked_welt", "#20203E", "#111328"),
+        sole=dye("mj_stacked_sole", "#393952", "#25253F"),
+        rubber=dye("mj_heel_lift", "#28283E", "#1B1B32"),
+        stitch=dye("mj_waxed_cord", "#AD99A3", "#66576B"),
+        sock=dye("sock_pearl_knit", "#FFF9FC", "#DCCFDE", knit=True),
+        rib=dye("sock_purl_knit", "#F8F1F7", "#D2C2D7", knit=True),
+        gold=toon.gold("mj_champagne", stops=[(0., "#945948"), (.24, "#C17C5E"),
+                       (.43, "#F5C59A"), (.49, "#FFF2DB"), (.53, "#D68A63"),
+                       (.69, "#EFC297"), (.84, "#FFF6E5"), (1., "#F5CEA5")], rim=.62),
     )
 
 
